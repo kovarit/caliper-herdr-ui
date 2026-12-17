@@ -107,6 +107,11 @@ const I18N = {
     highRisk: "高危",
     outScope: "越界",
     untrackedTag: "新建",
+    riskSummary: (hr, oos, nt) => [hr > 0 ? `${hr} 高危` : "", oos > 0 ? `${oos} 越界` : "", nt > 0 ? `${nt} 新建` : ""].filter(Boolean).join(" · "),
+    expand: "展开",
+    collapse: "收起",
+    coordinatorRoot: "主控调度",
+    liveSync: "实时同步",
     cleanDone: (n) => `清理 (${n})`,
     handoffSummaryTitle: "当前现场概览",
     handoffBranch: "分支",
@@ -174,6 +179,11 @@ const I18N = {
     highRisk: "HIGH-RISK",
     outScope: "OUT-SCOPE",
     untrackedTag: "NEW",
+    riskSummary: (hr, oos, nt) => [hr > 0 ? `${hr} high-risk` : "", oos > 0 ? `${oos} out-scope` : "", nt > 0 ? `${nt} new` : ""].filter(Boolean).join(" · "),
+    expand: "Show",
+    collapse: "Hide",
+    coordinatorRoot: "Coordinator",
+    liveSync: "Live",
     cleanDone: (n) => `Clean (${n})`,
     handoffSummaryTitle: "LIVE CONTEXT",
     handoffBranch: "Branch",
@@ -397,8 +407,10 @@ export default class CaliperDeck extends View {
     this.gateResults = {};
     this.runningGates = false;
     this.expandedGate = null;
+    this.riskExpanded = false;
     this.showRawSnapshot = false;
     this.handoffStatus = "";
+    this.handoffFlash = "";
     this.recentBriefs = [];
     this.alerted = new Set();
     this.watch = null;
@@ -469,6 +481,7 @@ export default class CaliperDeck extends View {
         if (window()?.visible !== false) {
           await this.refreshGit(cwd, null);
           await this.refreshRunContract(cwd, null);
+          await this.refreshBriefs(cwd, null);
           this.publishSharedState();
           cx.notify();
         }
@@ -964,10 +977,11 @@ export default class CaliperDeck extends View {
         } else {
           await exec("sh", ["-c", `printf '%s' ${JSON.stringify(text)} | (xclip -selection clipboard 2>/dev/null || wl-copy 2>/dev/null)`]);
         }
-        this.handoffStatus = s.copied;
+        this.handoffFlash = s.copied;
         notify({ title: s.copiedTitle, body: s.copiedBody, level: "success" });
+        cx.timer.after(3000, (cx) => { this.handoffFlash = ""; cx.notify(); });
       } catch {
-        this.handoffStatus = "Copy failed";
+        this.handoffFlash = "Copy failed";
       }
       cx.notify();
     });
@@ -975,10 +989,29 @@ export default class CaliperDeck extends View {
 
   openHandoffTab(cx) {
     const { cwd } = activeContext();
+    const { lead } = this.getWorkspaceTerminals();
     const s = I18N[currentLang()];
-    run("tab.new", { name: "caliper-handoff", folder: cwd || undefined });
-    this.handoffStatus = s.openedTab;
-    notify({ title: s.handoffReadyTitle, body: s.handoffReadyBody, level: "success" });
+    const snapshot = this.buildHandoffText();
+    const app = String(lead?.app || lead?.program?.key || "").toLowerCase();
+    let argv = ["agy"];
+    if (app.includes("codex")) argv = ["codex", "--no-daemon"];
+    else if (app.includes("claude")) argv = ["claude"];
+    else if (app.includes("antigravity") || app.includes("agy")) argv = ["agy"];
+    else if (Array.isArray(lead?.argv) && lead.argv.length > 0 && !lead.program?.shell) argv = lead.argv;
+
+    const taskPrompt = currentLang() === "zh"
+      ? `请接手上一轮 Caliper 主控会话，先阅读以下 15 行交接快照并继续推进（未获确认前不要擅自改代码或提交）：\n\n${snapshot}`
+      : `Continue from the previous Caliper coordinator session using this 15-line handoff snapshot (do not edit or commit until confirmed):\n\n${snapshot}`;
+
+    run("tab.new", {
+      name: "caliper-handoff",
+      folder: cwd || undefined,
+      argv,
+      task: taskPrompt,
+    });
+    this.handoffFlash = s.openedTab;
+    notify({ title: s.handoffReadyTitle, body: `${argv[0]} · ${s.handoffReadyBody}`, level: "success" });
+    cx.timer.after(3000, (cx) => { this.handoffFlash = ""; cx.notify(); });
     cx.notify();
   }
 
@@ -1302,7 +1335,9 @@ export default class CaliperDeck extends View {
 
   renderCockpit(t, cx) {
     const s = I18N[currentLang()];
-    const { workers, spacePanes } = this.getWorkspaceTerminals();
+    const { lead, workers, spacePanes } = this.getWorkspaceTerminals();
+    const STAGE_ORDER = { search: 0, arch: 1, impl: 2, review: 3, worker: 4 };
+    const orderedWorkers = [...workers].sort((a, b) => (STAGE_ORDER[inferRole(a)] ?? 9) - (STAGE_ORDER[inferRole(b)] ?? 9));
     const dockedSet = new Set(spacePanes.map((p) => p.terminal).filter(Boolean));
     const hasDockedWorkers = workers.some((w) => dockedSet.has(w.address));
     const now = Date.now();
@@ -1317,6 +1352,8 @@ export default class CaliperDeck extends View {
         outOfWhitelist: activeWhitelists.length > 0 && !activeWhitelists.some((p) => matchPathPattern(f.path, p)),
       }))
       .filter((f) => f.isHighRisk || f.outOfWhitelist || f.untracked);
+    const highRiskCount = riskFiles.filter((f) => f.isHighRisk).length;
+    const outScopeCount = riskFiles.filter((f) => f.outOfWhitelist).length;
 
     const results = Object.values(this.gateResults);
     const passed = results.filter((r) => !r.running && r.code === 0).length;
@@ -1333,7 +1370,7 @@ export default class CaliperDeck extends View {
       .child(this.renderContractOrReadiness(t, cx))
       // 2. Interactive Quick Dispatch Launcher
       .child(this.renderQuickDispatch(t, cx))
-      // 3. Live Worker Matrix + Studio Grid Controls
+      // 3. Live Worker Flow Tree (Coordinator -> connected vertical signal trunk -> workers)
       .child(
         v_flex()
           .gap(7)
@@ -1341,8 +1378,8 @@ export default class CaliperDeck extends View {
             h_flex()
               .items_center()
               .justify_between()
-              .child(div().text_size(fs(11)).font_semibold().text_color(t.dim).child(s.workersTitle(workers.length)))
-              .when(workers.length > 0, (el) =>
+              .child(div().text_size(fs(11)).font_semibold().text_color(t.dim).child(s.workersTitle(orderedWorkers.length)))
+              .when(orderedWorkers.length > 0, (el) =>
                 el.child(
                   h_flex()
                     .gap(4)
@@ -1351,7 +1388,7 @@ export default class CaliperDeck extends View {
                 )
               )
           )
-          .when(workers.length === 0, (el) =>
+          .when(orderedWorkers.length === 0, (el) =>
             el.child(
               h_flex()
                 .px(10)
@@ -1366,69 +1403,174 @@ export default class CaliperDeck extends View {
                 .child(div().text_size(fs(11.5)).text_color(t.dim).child(s.idleWorkers))
             )
           )
-          .children(workers.map((w) => {
-            const role = inferRole(w);
-            const col = roleColor(role, t);
-            const wl = parseWhitelist(w);
-            const brief = w.labels?.["caliper.brief"];
-            const elapsed = w.since ? elapsedLabel(now - w.since) : "";
-            const isWorking = w.status === "working";
-            const stuckIdle = w.status === "idle" && (w.turn === 0 || w.turn === undefined) && w.since && (now - w.since > 20000);
-            return h_flex()
-              .id(`wk-${w.address}`)
-              .overflow_hidden()
-              .rounded(8)
-              .bg(isWorking ? alpha(col, "12") : t.surface)
-              .border_1()
-              .border_color(stuckIdle || w.status === "blocked" ? t.blocked : isWorking ? alpha(col, "80") : t.border)
-              .child(
-                div()
-                  .w(3)
-                  .flex_none()
-                  .bg(stuckIdle || w.status === "blocked" ? t.blocked : statusColor(w.status, t))
-                  .when(isWorking && effectsOn, (b) => b.loop("opacity", { from: 0.35, to: 1, period: 1000 }))
-              )
-              .child(
-                v_flex()
-                  .flex_1()
-                  .px(10)
-                  .py(8)
-                  .gap(6)
-                  .child(
-                    h_flex()
-                      .items_center()
-                      .justify_between()
-                      .child(
-                        h_flex()
-                          .items_center()
-                          .gap(6)
-                          .child(renderProgramIcon(w.program, w.template || w.app, 14, col))
-                          .child(div().text_size(fs(12)).font_semibold().text_color(t.foreground).child(w.name || w.address))
-                          .child(this.badge(role.toUpperCase(), col))
-                      )
-                      .child(
-                        h_flex()
-                          .items_center()
-                          .gap(4)
-                          .when(Boolean(elapsed), (r) => r.child(uiIcon("clock", 11, t.dim)))
-                          .child(div().text_size(fs(11)).text_color(t.dim).child(elapsed || inferTier(w)))
-                      )
-                  )
-                  .when(stuckIdle, (row) => row.child(div().text_size(fs(11)).font_medium().text_color(t.blocked).child(s.stuckWarn)))
-                  .when(wl.length > 0, (row) => row.child(div().text_size(fs(11)).text_color(t.muted).child(`${s.whitelist}: ${wl.slice(0, 3).join(", ")}`)))
-                  .child(
-                    h_flex()
-                      .gap(4)
-                      .child(this.miniBtn(`pk-${w.address}`, s.peek, t, () => run("terminal.peek", { terminal: w.address }), "search"))
-                      .child(this.miniBtn(`sp-${w.address}`, s.split, t, () => run("terminal.keep", { terminal: w.address, place: "right" }), "pin"))
-                      .when(Boolean(brief), (r) => r.child(this.miniBtn(`br-${w.address}`, s.brief, t, () => this.openBriefPreview(brief), "file-text")))
-                      .when(isWorking, (r) => r.child(this.miniBtn(`st-${w.address}`, s.stop, t, () => hc(["interrupt", w.address]), "x")))
-                      .when(w.status === "done" || w.status === "idle", (r) => r.child(this.miniBtn(`cl-${w.address}`, s.clean, t, (_e, cx) => this.cleanWorker(w.address, cx), "check")))
-                  )
-              );
-          }))
+          .when(orderedWorkers.length > 0, (el) =>
+            el.child(
+              v_flex()
+                // Coordinator Root Header with trunk anchor
+                .child(
+                  h_flex()
+                    .items_stretch()
+                    .gap(8)
+                    .child(
+                      v_flex()
+                        .w(16)
+                        .flex_none()
+                        .items_center()
+                        .child(
+                          div()
+                            .size(16)
+                            .flex_none()
+                            .rounded(8)
+                            .bg(alpha(t.accent, "22"))
+                            .border_1()
+                            .border_color(t.accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(renderProgramIcon(lead?.program, lead?.app || "antigravity", 10, t.accent))
+                        )
+                        .child(
+                          div()
+                            .flex_1()
+                            .min_h(10)
+                            .w(2)
+                            .relative()
+                            .overflow_hidden()
+                            .bg(alpha(t.accent, "70"))
+                            .when(effectsOn && orderedWorkers.some((w) => w.status === "working"), (tr) =>
+                              tr.child(div().id("root-sig").absolute().left(0).w(2).h(8).bg(t.accent).loop("top", { from: -8, to: 16, period: 800 }))
+                            )
+                        )
+                    )
+                    .child(
+                      h_flex()
+                        .flex_1()
+                        .pb(6)
+                        .items_center()
+                        .justify_between()
+                        .child(div().text_size(fs(11.5)).font_semibold().text_color(t.foreground).child(`${s.coordinatorRoot} · ${lead?.program?.name || lead?.app || "Lead"}`))
+                        .child(div().text_size(fs(10.5)).text_color(t.dim).child(lead?.address || ""))
+                    )
+                )
+                // Connected Worker Branches (├─ / └─ with animated signal pulse!)
+                .children(orderedWorkers.map((w, idx) => {
+                  const isLast = idx === orderedWorkers.length - 1;
+                  const role = inferRole(w);
+                  const col = roleColor(role, t);
+                  const wl = parseWhitelist(w);
+                  const brief = w.labels?.["caliper.brief"];
+                  const elapsed = w.since ? elapsedLabel(now - w.since) : "";
+                  const isWorking = w.status === "working";
+                  const stuckIdle = w.status === "idle" && (w.turn === 0 || w.turn === undefined) && w.since && (now - w.since > 20000);
+                  const branchCol = stuckIdle || w.status === "blocked" ? t.blocked : isWorking ? col : t.done;
+
+                  return h_flex()
+                    .id(`wtree-${w.address}`)
+                    .items_stretch()
+                    // Seamless tree trunk + horizontal signal elbow (zero gap at corner!)
+                    .child(
+                      div()
+                        .w(24)
+                        .flex_none()
+                        .relative()
+                        // Top vertical trunk segment (x=7..9, y=0..19)
+                        .child(div().absolute().left(7).top(0).w(2).h(19).bg(alpha(branchCol, "90")))
+                        // Bottom vertical trunk continuation for non-last children
+                        .when(!isLast, (tr) =>
+                          tr.child(
+                            div()
+                              .absolute()
+                              .left(7)
+                              .top(19)
+                              .bottom(0)
+                              .w(2)
+                              .overflow_hidden()
+                              .bg(t.border)
+                              .when(isWorking && effectsOn, (f) =>
+                                f.child(div().id(`ts-${w.address}`).absolute().left(0).w(2).h(16).bg(col).loop("top", { from: -16, to: 88, period: 900 }))
+                              )
+                          )
+                        )
+                        // Horizontal elbow directly touching trunk at x=7 -> x=24 (zero gap!)
+                        .child(
+                          div()
+                            .absolute()
+                            .left(7)
+                            .top(17)
+                            .w(17)
+                            .h(2)
+                            .overflow_hidden()
+                            .bg(alpha(branchCol, "90"))
+                            .when(isWorking && effectsOn, (eb) =>
+                              eb.child(div().id(`eb-${w.address}`).absolute().top(0).w(7).h(2).bg(col).loop("left", { from: -7, to: 17, period: 750 }))
+                            )
+                        )
+                    )
+                    // Worker Card
+                    .child(
+                      v_flex()
+                        .flex_1()
+                        .pb(isLast ? 0 : 8)
+                        .child(
+                          h_flex()
+                            .id(`wk-${w.address}`)
+                            .overflow_hidden()
+                            .rounded(8)
+                            .bg(isWorking ? alpha(col, "12") : t.surface)
+                            .border_1()
+                            .border_color(stuckIdle || w.status === "blocked" ? t.blocked : isWorking ? alpha(col, "80") : t.border)
+                            .child(
+                              div()
+                                .w(3)
+                                .flex_none()
+                                .bg(stuckIdle || w.status === "blocked" ? t.blocked : statusColor(w.status, t))
+                                .when(isWorking && effectsOn, (b) => b.loop("opacity", { from: 0.35, to: 1, period: 1000 }))
+                            )
+                            .child(
+                              v_flex()
+                                .flex_1()
+                                .px(10)
+                                .py(8)
+                                .gap(6)
+                                .child(
+                                  h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                      h_flex()
+                                        .items_center()
+                                        .gap(6)
+                                        .child(renderProgramIcon(w.program, w.template || w.app, 14, col))
+                                        .child(div().text_size(fs(12)).font_semibold().text_color(t.foreground).child(w.name || w.address))
+                                        .child(this.badge(role.toUpperCase(), col))
+                                    )
+                                    .child(
+                                      h_flex()
+                                        .items_center()
+                                        .gap(4)
+                                        .when(Boolean(elapsed), (r) => r.child(uiIcon("clock", 11, t.dim)))
+                                        .child(div().text_size(fs(11)).text_color(t.dim).child(elapsed || inferTier(w)))
+                                    )
+                                )
+                                .when(stuckIdle, (row) => row.child(div().text_size(fs(11)).font_medium().text_color(t.blocked).child(s.stuckWarn)))
+                                .when(wl.length > 0, (row) => row.child(div().text_size(fs(11)).text_color(t.muted).child(`${s.whitelist}: ${wl.slice(0, 3).join(", ")}`)))
+                                .child(
+                                  h_flex()
+                                    .gap(4)
+                                    .child(this.miniBtn(`pk-${w.address}`, s.peek, t, () => run("terminal.peek", { terminal: w.address }), "search"))
+                                    .child(this.miniBtn(`sp-${w.address}`, s.split, t, () => run("terminal.keep", { terminal: w.address, place: "right" }), "pin"))
+                                    .when(Boolean(brief), (r) => r.child(this.miniBtn(`br-${w.address}`, s.brief, t, () => this.openBriefPreview(brief), "file-text")))
+                                    .when(isWorking, (r) => r.child(this.miniBtn(`st-${w.address}`, s.stop, t, () => hc(["interrupt", w.address]), "x")))
+                                    .when(w.status === "done" || w.status === "idle", (r) => r.child(this.miniBtn(`cl-${w.address}`, s.clean, t, (_e, cx) => this.cleanWorker(w.address, cx), "check")))
+                                )
+                            )
+                        )
+                    );
+                }))
+            )
+          )
       )
-      // 4. Hardware LED Gate Matrix + Smart Risk Strip
+      // 4. Hardware LED Gate Matrix
       .child(
         v_flex()
           .p(10)
@@ -1499,7 +1641,7 @@ export default class CaliperDeck extends View {
               );
           }))
       )
-      // 5. Smart Risk Strip (1 green line when clean; expands ONLY on real risk!)
+      // 5. Collapsible Smart Risk Strip (compact 1-row summary by default, expands on click!)
       .child(
         v_flex()
           .gap(6)
@@ -1521,39 +1663,60 @@ export default class CaliperDeck extends View {
           .when(riskFiles.length > 0, (el) =>
             el.child(
               v_flex()
-                .p(10)
+                .px(10)
+                .py(8)
                 .rounded(9)
                 .bg(t.surface)
                 .border_1()
-                .border_color(alpha(t.working, "60"))
-                .gap(6)
-                .when(untracked.length > 0, (b) =>
-                  b.child(
-                    h_flex()
-                      .items_center()
-                      .justify_between()
-                      .gap(6)
-                      .child(div().text_size(fs(11)).text_color(t.working).child(s.untrackedWarn(untracked.length)))
-                      .child(this.miniBtn("add-n", `git add -N`, t, (_e, cx) => this.stageIntentNewFiles(cx)))
-                  )
-                )
-                .children(riskFiles.slice(0, 8).map((f, idx) =>
+                .border_color(highRiskCount > 0 ? alpha(t.blocked, "65") : alpha(t.working, "65"))
+                .gap(7)
+                .child(
                   h_flex()
-                    .id(`rf-${idx}`)
-                    .py(3)
-                    .when(idx > 0, (row) => row.border_t(1).border_color(t.border))
                     .items_center()
                     .justify_between()
                     .gap(6)
-                    .child(div().truncate().text_size(fs(11.5)).text_color(t.foreground).child(f.path))
                     .child(
                       h_flex()
-                        .gap(4)
-                        .when(f.isHighRisk, (r) => r.child(this.badge(s.highRisk, t.blocked)))
-                        .when(f.outOfWhitelist, (r) => r.child(this.badge(s.outScope, t.working)))
-                        .when(f.untracked, (r) => r.child(this.badge(s.untrackedTag, t.accent)))
+                        .id("risk-toggle")
+                        .flex_1()
+                        .min_w(0)
+                        .cursor_pointer()
+                        .items_center()
+                        .gap(6)
+                        .on_click((_e, cx) => { this.riskExpanded = !this.riskExpanded; cx.notify(); })
+                        .child(div().size(7).rounded(4).flex_none().bg(highRiskCount > 0 ? t.blocked : t.working))
+                        .child(div().truncate().text_size(fs(11.5)).font_medium().text_color(t.foreground).child(s.riskSummary(highRiskCount, outScopeCount, untracked.length)))
+                        .child(uiIcon(this.riskExpanded ? "chevron-down" : "chevron-right", 12, t.dim))
                     )
-                ))
+                    .when(untracked.length > 0, (b) =>
+                      b.child(this.miniBtn("add-n", "git add -N", t, (_e, cx) => this.stageIntentNewFiles(cx)))
+                    )
+                )
+                .when(this.riskExpanded, (b) =>
+                  b.child(
+                    v_flex()
+                      .pt(4)
+                      .border_t(1)
+                      .border_color(t.border)
+                      .children(riskFiles.slice(0, 12).map((f, idx) =>
+                        h_flex()
+                          .id(`rf-${idx}`)
+                          .py(4)
+                          .when(idx > 0, (row) => row.border_t(1).border_color(t.border))
+                          .items_center()
+                          .justify_between()
+                          .gap(6)
+                          .child(div().truncate().text_size(fs(11.5)).text_color(t.foreground).child(f.path))
+                          .child(
+                            h_flex()
+                              .gap(4)
+                              .when(f.isHighRisk, (r) => r.child(this.badge(s.highRisk, t.blocked)))
+                              .when(f.outOfWhitelist, (r) => r.child(this.badge(s.outScope, t.working)))
+                              .when(f.untracked, (r) => r.child(this.badge(s.untrackedTag, t.accent)))
+                          )
+                      ))
+                  )
+                )
             )
           )
       );
@@ -1581,7 +1744,17 @@ export default class CaliperDeck extends View {
               .items_center()
               .justify_between()
               .child(div().text_size(fs(11)).font_semibold().text_color(t.dim).child(s.handoffSummaryTitle))
-              .when(Boolean(this.handoffStatus), (el) => el.child(this.badge(this.handoffStatus, t.accent)))
+              .child(
+                h_flex()
+                  .px(7)
+                  .py(2)
+                  .gap(5)
+                  .rounded(99)
+                  .items_center()
+                  .bg(alpha(this.handoffFlash ? t.accent : t.done, "20"))
+                  .child(div().size(6).rounded(3).bg(this.handoffFlash ? t.accent : t.done))
+                  .child(div().text_size(fs(10.5)).font_semibold().text_color(this.handoffFlash ? t.accent : t.done).child(this.handoffFlash || s.liveSync))
+              )
           )
           .child(
             h_flex()

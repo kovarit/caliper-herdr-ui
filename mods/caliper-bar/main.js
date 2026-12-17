@@ -136,16 +136,18 @@ export default class CaliperBar extends View {
 
     return h_flex()
       .size_full()
-      .px(12)
-      .gap(12)
+      .px(6)
+      .pb(4)
+      .gap(10)
       .items_center()
       .bg(t.chrome)
-      // 1. Left: Precision Caliper Jaw Emblem + Space + Custom Badge + Branch
+      // 1. Left: Precision Caliper Jaw Emblem + Branch (symmetric flex_1 wrapper keeps Vernier dead-center over main!)
       .child(
         h_flex()
+          .flex_1()
+          .min_w(0)
           .items_center()
           .gap(8)
-          .flex_none()
           // Geometric Vernier Caliper Ruler Mark (5 micro ticks)
           .child(
             h_flex()
@@ -158,7 +160,7 @@ export default class CaliperBar extends View {
               .child(div().w(1).h(6).bg(t.dim))
               .child(div().w(2).h(12).rounded(1).bg(alpha(t.accent, "99")))
           )
-          .child(div().text_size(fs(12.5)).font_semibold().text_color(t.foreground).child("CALIPER"))
+          .child(div().text_size(fs(12)).font_semibold().text_color(t.foreground).child("CALIPER"))
           .when(Boolean(sum.custom), (el) =>
             el.child(
               div()
@@ -188,12 +190,11 @@ export default class CaliperBar extends View {
             )
           )
       )
-      // 2. Center: Precision Graduated Vernier Caliper Stage Scale
+      // 2. Center: Precision Graduated Vernier Caliper Stage Scale (dead-center over main dialog!)
       .child(
         v_flex()
-          .flex_1()
-          .min_w(220)
-          .max_w(520)
+          .w(380)
+          .flex_none()
           .gap(2)
           .on_size_change((sz) => { if (sz?.width > 80) this.scaleWidth = Math.round(sz.width); })
           // Stage nodes row
@@ -269,13 +270,14 @@ export default class CaliperBar extends View {
               )
           )
       )
-      .child(div().flex_1())
-      // 3. Right: Hardware Gate LED Array + Studio View Switcher + Lang Toggle
+      // 3. Right: Hardware Gate LED Array + Studio View Switcher + Lang Toggle (symmetric flex_1 right-aligned)
       .child(
         h_flex()
+          .flex_1()
+          .min_w(0)
           .items_center()
-          .gap(10)
-          .flex_none()
+          .justify_end()
+          .gap(8)
           // Hardware LED Gate Lamp Strip
           .child(
             h_flex()
