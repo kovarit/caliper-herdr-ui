@@ -14,15 +14,28 @@ import {
 const CHROME_ICON = (name) => `mods/workspace-chrome/${name}.svg`;
 const SLIDE_MOTION = { duration: 240, easing: "ease-out" };
 
-// Pre-built immutable GPU vector paths for seamless continuous Bezier optical-fiber flow & gradient layers
+// Pre-built immutable GPU vector paths for Top-Down Stage-to-Stage DAG S-curve connectors (100% responsive %)
 const PATH_RECT = PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
-const PATH_TRUNK_FULL = PathBuilder.stroke(1.75).move_to(12, "0%").line_to(12, "100%").build();
-const PATH_TRUNK_GLOW = PathBuilder.stroke(6).move_to(12, "0%").line_to(12, "100%").build();
-const PATH_TRUNK_LOWER = PathBuilder.stroke(1.75).move_to(12, "14%").line_to(12, "100%").build();
-const PATH_CURVE_CORE = PathBuilder.stroke(1.75).move_to(12, "0%").line_to(12, "22%").cubic_bezier_to(28, "50%", 12, "48%", 18, "50%").build();
-const PATH_CURVE_GLOW = PathBuilder.stroke(6).move_to(12, "0%").line_to(12, "22%").cubic_bezier_to(28, "50%", 12, "48%", 18, "50%").build();
-const PATH_TURN_CORE = PathBuilder.stroke(1.75).move_to(12, "22%").cubic_bezier_to(28, "50%", 12, "48%", 18, "50%").build();
-const PATH_TURN_GLOW = PathBuilder.stroke(6).move_to(12, "22%").cubic_bezier_to(28, "50%", 12, "48%", 18, "50%").build();
+const DAG_PATHS = {
+  // 1 -> 1 centered vertical conduit
+  c11: PathBuilder.stroke(2).move_to("50%", "0%").line_to("50%", "100%").build(),
+  g11: PathBuilder.stroke(7).move_to("50%", "0%").line_to("50%", "100%").build(),
+  // 1 -> 2 symmetric cubic Bezier S-curve fan-out (50% -> 24.5% & 75.5%)
+  c12L: PathBuilder.stroke(2).move_to("50%", "0%").cubic_bezier_to("24.5%", "100%", "50%", "58%", "24.5%", "42%").build(),
+  g12L: PathBuilder.stroke(7).move_to("50%", "0%").cubic_bezier_to("24.5%", "100%", "50%", "58%", "24.5%", "42%").build(),
+  c12R: PathBuilder.stroke(2).move_to("50%", "0%").cubic_bezier_to("75.5%", "100%", "50%", "58%", "75.5%", "42%").build(),
+  g12R: PathBuilder.stroke(7).move_to("50%", "0%").cubic_bezier_to("75.5%", "100%", "50%", "58%", "75.5%", "42%").build(),
+  // 2 -> 1 symmetric cubic Bezier S-curve fan-in (24.5% & 75.5% -> 50%)
+  c21L: PathBuilder.stroke(2).move_to("24.5%", "0%").cubic_bezier_to("50%", "100%", "24.5%", "58%", "50%", "42%").build(),
+  g21L: PathBuilder.stroke(7).move_to("24.5%", "0%").cubic_bezier_to("50%", "100%", "24.5%", "58%", "50%", "42%").build(),
+  c21R: PathBuilder.stroke(2).move_to("75.5%", "0%").cubic_bezier_to("50%", "100%", "75.5%", "58%", "50%", "42%").build(),
+  g21R: PathBuilder.stroke(7).move_to("75.5%", "0%").cubic_bezier_to("50%", "100%", "75.5%", "58%", "50%", "42%").build(),
+  // 2 -> 2 dual parallel conduits
+  c22L: PathBuilder.stroke(2).move_to("24.5%", "0%").line_to("24.5%", "100%").build(),
+  g22L: PathBuilder.stroke(7).move_to("24.5%", "0%").line_to("24.5%", "100%").build(),
+  c22R: PathBuilder.stroke(2).move_to("75.5%", "0%").line_to("75.5%", "100%").build(),
+  g22R: PathBuilder.stroke(7).move_to("75.5%", "0%").line_to("75.5%", "100%").build(),
+};
 
 const pathLayer = (path, bg) => globalThis.window.paint_path(path, bg).absolute().top(0).left(0).size_full();
 const gradientLayer = (angle, fromCol, toCol) => pathLayer(PATH_RECT, Background.linear_gradient(angle, fromCol, toCol));
@@ -1454,19 +1467,20 @@ export default class CaliperDeck extends View {
   ghostBtn(id, text, t, onClick, iconName = null, accentColor = null) {
     return h_flex()
       .id(id)
-      .px(6)
+      .px(text ? 6 : 5)
       .py(3)
-      .gap(4)
+      .gap(text ? 4 : 0)
       .rounded(5)
       .cursor_pointer()
       .items_center()
+      .justify_center()
       .text_size(11.5)
       .font_medium()
       .text_color(accentColor ? alpha(accentColor, "CC") : t.muted)
       .hover((el) => el.bg(accentColor ? alpha(accentColor, "1C") : t.hover).text_color(accentColor || t.foreground))
       .on_click(onClick)
       .when(Boolean(iconName), (el) => el.child(uiIcon(iconName, 11, accentColor ? alpha(accentColor, "CC") : t.dim)))
-      .child(text);
+      .when(Boolean(text), (el) => el.child(text));
   }
 
   healthBar(passed, failed, total, t) {
@@ -1737,6 +1751,248 @@ export default class CaliperDeck extends View {
       );
   }
 
+  renderDagConnector(id, prev, next, t, effectsOn) {
+    const fromSplit = prev.split;
+    const toSplit = next.split;
+    const edge = (corePath, glowPath, fromCol, toCol, live, key) => {
+      const coreBg = Background.linear_gradient(180, alpha(fromCol, live ? "EE" : "75"), alpha(toCol, live ? "EE" : "75"));
+      const glowBg = Background.linear_gradient(180, alpha(fromCol, "32"), alpha(toCol, "32"));
+      return div()
+        .absolute()
+        .inset_0()
+        .when(live, (el) =>
+          el.child(
+            div()
+              .id(`dg-${id}-${key}`)
+              .absolute()
+              .inset_0()
+              .child(pathLayer(glowPath, glowBg))
+              .when(effectsOn, (g) => g.loop("opacity", { from: 0.45, to: 1, period: 1100 }))
+          )
+        )
+        .child(pathLayer(corePath, coreBg));
+    };
+
+    const portDot = (xPct, isTop, col) =>
+      div()
+        .absolute()
+        .left(xPct)
+        .ml(-3.5)
+        .when(isTop, (el) => el.top(-3.5))
+        .when(!isTop, (el) => el.bottom(-3.5))
+        .size(7)
+        .rounded(4)
+        .bg(col)
+        .border_1()
+        .border_color(t.background);
+
+    const layers = [];
+    const ports = [];
+    let straightLive = false;
+    let straightCol = next.color;
+
+    if (!fromSplit && !toSplit) {
+      const live = prev.live || next.live;
+      straightLive = live;
+      straightCol = next.live ? next.color : prev.color;
+      layers.push(edge(DAG_PATHS.c11, DAG_PATHS.g11, prev.color, next.color, live, "11"));
+      ports.push(portDot("50%", true, prev.color), portDot("50%", false, next.color));
+    } else if (!fromSplit && toSplit) {
+      const [nL, nR] = next.items;
+      const liveL = prev.live || nL.isLive;
+      const liveR = prev.live || nR.isLive;
+      layers.push(edge(DAG_PATHS.c12L, DAG_PATHS.g12L, prev.color, nL.branchCol, liveL, "12l"));
+      layers.push(edge(DAG_PATHS.c12R, DAG_PATHS.g12R, prev.color, nR.branchCol, liveR, "12r"));
+      ports.push(portDot("50%", true, prev.color), portDot("24.5%", false, nL.branchCol), portDot("75.5%", false, nR.branchCol));
+    } else if (fromSplit && !toSplit) {
+      const [pL, pR] = prev.items;
+      const liveL = pL.isLive || next.live;
+      const liveR = pR.isLive || next.live;
+      layers.push(edge(DAG_PATHS.c21L, DAG_PATHS.g21L, pL.branchCol, next.color, liveL, "21l"));
+      layers.push(edge(DAG_PATHS.c21R, DAG_PATHS.g21R, pR.branchCol, next.color, liveR, "21r"));
+      ports.push(portDot("24.5%", true, pL.branchCol), portDot("75.5%", true, pR.branchCol), portDot("50%", false, next.color));
+    } else {
+      const [pL, pR] = prev.items;
+      const [nL, nR] = next.items;
+      layers.push(edge(DAG_PATHS.c22L, DAG_PATHS.g22L, pL.branchCol, nL.branchCol, pL.isLive || nL.isLive, "22l"));
+      layers.push(edge(DAG_PATHS.c22R, DAG_PATHS.g22R, pR.branchCol, nR.branchCol, pR.isLive || nR.isLive, "22r"));
+      ports.push(
+        portDot("24.5%", true, pL.branchCol),
+        portDot("75.5%", true, pR.branchCol),
+        portDot("24.5%", false, nL.branchCol),
+        portDot("75.5%", false, nR.branchCol),
+      );
+    }
+
+    return div()
+      .id(`dcon-${id}`)
+      .w_full()
+      .h(fromSplit !== toSplit ? 34 : 26)
+      .relative()
+      .children(layers)
+      // Animated downward signal droplet on live centered vertical conduits
+      .when(straightLive && effectsOn, (el) =>
+        el.child(
+          div()
+            .absolute()
+            .left("50%")
+            .ml(-1)
+            .top(0)
+            .bottom(0)
+            .w(2)
+            .overflow_hidden()
+            .child(div().id(`dp-${id}`).absolute().left(0).w(2).h(10).rounded(1).bg(straightCol).loop("top", { from: -10, to: 28, period: 900 }))
+        )
+      )
+      .children(ports);
+  }
+
+  renderDagWorkerCard(m, t, s, now, effectsOn, compact = false) {
+    const p = pal(t);
+    const { w, chipText, col, isWorking, stuckIdle, isBlocked, branchCol } = m;
+    const wl = parseWhitelist(w);
+    const brief = w.labels?.["caliper.brief"];
+    const elapsed = w.since ? elapsedLabel(now - w.since) : "";
+
+    if (compact) {
+      return v_flex()
+        .id(`wk-${w.address}`)
+        .flex_1()
+        .min_w(0)
+        .relative()
+        .rounded(10)
+        .shadow_xs()
+        .overflow_hidden()
+        .bg(t.surface)
+        .border_1()
+        .border_color(isBlocked ? alpha(p.red, "85") : isWorking ? alpha(branchCol, "65") : alpha(t.border, "95"))
+        .hover((el) => el.border_color(isWorking || isBlocked ? alpha(branchCol, "B0") : t.muted))
+        .when(isWorking || isBlocked, (el) => el.child(gradientLayer(145, alpha(isBlocked ? p.red : branchCol, "1E"), alpha(t.surface, "00"))))
+        .child(
+          h_flex()
+            .id(`wkh-${w.address}`)
+            .px(9)
+            .pt(8)
+            .pb(5)
+            .gap(5)
+            .items_center()
+            .justify_between()
+            .cursor_pointer()
+            .on_click(() => run("terminal.peek", { terminal: w.address }))
+            .child(
+              h_flex()
+                .min_w(0)
+                .items_center()
+                .gap(5)
+                .child(renderProgramIcon(w.program, w.template || w.app, 14, col))
+                .child(div().min_w(0).truncate().text_size(12.5).font_semibold().text_color(t.foreground).child(w.name || w.address))
+            )
+            .child(
+              h_flex()
+                .flex_none()
+                .items_center()
+                .when(isWorking && effectsOn, (r) => r.child(svg(CHROME_ICON("spinner")).size(11).flex_none().text_color(branchCol).spin(900)))
+                .when(isBlocked, (r) => r.child(div().size(6).rounded(3).bg(p.red).loop("opacity", { from: 0.25, to: 1, period: 600 })))
+                .when(!isWorking && !isBlocked, (r) => r.child(uiIcon("check", 11, p.green)))
+            )
+        )
+        .child(
+          h_flex()
+            .px(6)
+            .py(4)
+            .bg(alpha(t.background, "45"))
+            .border_t(1)
+            .border_color(alpha(t.border, "55"))
+            .items_center()
+            .justify_between()
+            .gap(4)
+            .child(this.badge(chipText, col))
+            .child(
+              h_flex()
+                .gap(1)
+                .child(this.ghostBtn(`sp-${w.address}`, "", t, () => run("terminal.keep", { terminal: w.address, place: "right" }), "pin"))
+                .when(Boolean(brief), (r) => r.child(this.ghostBtn(`br-${w.address}`, "", t, () => this.openBriefPreview(brief), "file-text")))
+                .when(isWorking, (r) => r.child(this.ghostBtn(`st-${w.address}`, "", t, () => hc(["interrupt", w.address]), "x", p.red)))
+                .when(this.isCleanableWorker(w), (r) => r.child(this.ghostBtn(`cl-${w.address}`, "", t, (_e, cx) => this.cleanWorker(w.address, cx), "check", p.green)))
+            )
+        );
+    }
+
+    return v_flex()
+      .id(`wk-${w.address}`)
+      .w_full()
+      .relative()
+      .rounded(10)
+      .shadow_xs()
+      .overflow_hidden()
+      .bg(t.surface)
+      .border_1()
+      .border_color(isBlocked ? alpha(p.red, "85") : isWorking ? alpha(branchCol, "60") : alpha(t.border, "95"))
+      .hover((el) => el.border_color(isWorking || isBlocked ? alpha(branchCol, "B0") : t.muted))
+      .when(isWorking || isBlocked, (el) => el.child(gradientLayer(135, alpha(isBlocked ? p.red : branchCol, "1C"), alpha(t.surface, "00"))))
+      .child(
+        h_flex()
+          .id(`wkh-${w.address}`)
+          .px(11)
+          .pt(9)
+          .pb(6)
+          .gap(6)
+          .items_center()
+          .justify_between()
+          .cursor_pointer()
+          .on_click(() => run("terminal.peek", { terminal: w.address }))
+          .child(
+            h_flex()
+              .min_w(0)
+              .items_center()
+              .gap(7)
+              .child(renderProgramIcon(w.program, w.template || w.app, 15, col))
+              .child(div().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground).child(w.name || w.address))
+              .child(this.badge(chipText, col))
+          )
+          .child(
+            h_flex()
+              .flex_none()
+              .items_center()
+              .gap(5)
+              .when(isWorking && effectsOn, (r) => r.child(svg(CHROME_ICON("spinner")).size(11).flex_none().text_color(branchCol).spin(900)))
+              .when(isBlocked, (r) => r.child(div().size(6).rounded(3).bg(p.red).loop("opacity", { from: 0.25, to: 1, period: 600 })))
+              .when(!isWorking && !isBlocked, (r) => r.child(uiIcon("check", 11, p.green)))
+              .child(div().text_size(11).font_medium().text_color(isWorking || isBlocked ? branchCol : t.dim).child(elapsed || (isBlocked ? s.stBlocked : isWorking ? s.stRunning : s.stDone)))
+          )
+      )
+      .when(stuckIdle, (row) =>
+        row.child(div().px(11).pb(4).text_size(11).font_medium().text_color(p.red).child(s.stuckWarn))
+      )
+      .when(wl.length > 0, (row) =>
+        row.child(div().px(11).pb(5).truncate().text_size(11).text_color(t.dim).child(`${s.whitelist}: ${wl.slice(0, 3).join(", ")}`))
+      )
+      .child(
+        h_flex()
+          .px(6)
+          .py(4)
+          .bg(alpha(t.background, "45"))
+          .border_t(1)
+          .border_color(alpha(t.border, "55"))
+          .items_center()
+          .justify_between()
+          .child(
+            h_flex()
+              .gap(2)
+              .child(this.ghostBtn(`pk-${w.address}`, s.peek, t, () => run("terminal.peek", { terminal: w.address }), "search"))
+              .child(this.ghostBtn(`sp-${w.address}`, s.split, t, () => run("terminal.keep", { terminal: w.address, place: "right" }), "pin"))
+              .when(Boolean(brief), (r) => r.child(this.ghostBtn(`br-${w.address}`, s.brief, t, () => this.openBriefPreview(brief), "file-text")))
+          )
+          .child(
+            h_flex()
+              .gap(2)
+              .when(stuckIdle, (r) => r.child(this.ghostBtn(`nd-${w.address}`, s.nudge, t, () => hc(["keys", w.address, "enter"]), null, p.amber)))
+              .when(isWorking, (r) => r.child(this.ghostBtn(`st-${w.address}`, s.stop, t, () => hc(["interrupt", w.address]), "x", p.red)))
+              .when(this.isCleanableWorker(w), (r) => r.child(this.ghostBtn(`cl-${w.address}`, s.clean, t, (_e, cx) => this.cleanWorker(w.address, cx), "check", p.green)))
+          )
+      );
+  }
+
   renderCockpit(t, cx, ws) {
     const s = I18N[_frameLang];
     const { lead, workers, spacePanes } = ws;
@@ -1811,6 +2067,7 @@ export default class CaliperDeck extends View {
           .when(orderedWorkers.length > 0, (el) => {
             const p = pal(t);
             const lang = _frameLang;
+            const zh = lang === "zh";
             const workerMeta = orderedWorkers.map((w) => {
               const role = inferRole(w, this.customStages);
               const chipText = formatWorkerStageChip(w, role, lang);
@@ -1818,268 +2075,148 @@ export default class CaliperDeck extends View {
               const isWorking = w.status === "working";
               const stuckIdle = w.status === "idle" && (w.turn === 0 || w.turn === undefined) && w.since && (now - w.since > 20000);
               const isBlocked = stuckIdle || w.status === "blocked" || w.status === "error";
-              const isDone = !isWorking && !isBlocked;
+              const isLive = isWorking || isBlocked;
               const branchCol = isBlocked ? p.red : isWorking ? col : p.green;
-              return { w, role, chipText, col, isWorking, stuckIdle, isBlocked, isDone, branchCol };
+              return { w, role, chipText, col, isWorking, stuckIdle, isBlocked, isLive, branchCol };
             });
-            let lastLiveIdx = -1;
-            let lastDoneIdx = -1;
-            workerMeta.forEach((m, i) => {
-              if (m.isWorking || m.isBlocked) lastLiveIdx = i;
-              if (m.isDone) lastDoneIdx = i;
-            });
+
+            // Group workers into ordered Stage-to-Stage DAG Layers (GitHub Actions / LangGraph Studio style!)
+            const stageDefs = (this.customStages || DEFAULT_STAGES).filter((st) => st.id !== "gate");
+            const stageOrder = [...stageDefs.map((st) => st.id), "worker"];
+            const stageTitles = new Map(stageDefs.map((st) => [st.id, typeof st.title === "string" ? st.title : (st.title?.[lang] || st.id)]));
+            const grouped = new Map();
+            for (const m of workerMeta) {
+              if (!grouped.has(m.role)) grouped.set(m.role, []);
+              grouped.get(m.role).push(m);
+            }
+            const orderedRoles = [
+              ...stageOrder.filter((id) => grouped.has(id)),
+              ...[...grouped.keys()].filter((id) => !stageOrder.includes(id)),
+            ];
+
             const workingCount = workerMeta.filter((m) => m.isWorking).length;
             const hasBlockedAny = workerMeta.some((m) => m.isBlocked);
             const firstLive = workerMeta.find((m) => m.isWorking);
-            const activeBusCol = hasBlockedAny && workingCount === 0 ? p.red : (firstLive ? firstLive.col : p.green);
-            const anyLive = lastLiveIdx >= 0;
-            const rootColor = anyLive ? activeBusCol : p.green;
+            const rootColor = hasBlockedAny && workingCount === 0 ? p.red : firstLive ? firstLive.col : p.green;
+            const rootLayer = {
+              id: "root",
+              split: false,
+              live: workingCount > 0 || hasBlockedAny,
+              color: rootColor,
+              items: [],
+            };
 
-            return el.child(
-              v_flex()
-                // Coordinator Root Pill (elevated surface with subtle gradient sheen & centered stem at x=12)
+            const dagLayers = [
+              rootLayer,
+              ...orderedRoles.map((roleId) => {
+                const items = grouped.get(roleId);
+                const live = items.some((m) => m.isLive);
+                const blocked = items.some((m) => m.isBlocked);
+                const stageCol = blocked && !items.some((m) => m.isWorking) ? p.red : live ? roleColor(roleId, t) : p.green;
+                return {
+                  id: roleId,
+                  title: stageTitles.get(roleId) || roleId.toUpperCase(),
+                  split: items.length === 2,
+                  live,
+                  color: stageCol,
+                  items,
+                };
+              }),
+            ];
+
+            const dagChildren = [];
+            // Layer 0: Centered Coordinator Root Node
+            dagChildren.push(
+              h_flex()
+                .id("dag-root")
+                .relative()
+                .overflow_hidden()
+                .w_full()
+                .px(11)
+                .py(8)
+                .rounded(10)
+                .shadow_xs()
+                .bg(t.surface)
+                .border_1()
+                .border_color(rootLayer.live ? alpha(rootColor, "50") : alpha(t.border, "95"))
+                .items_center()
+                .justify_between()
+                .gap(8)
+                .when(rootLayer.live, (r) => r.child(gradientLayer(90, alpha(rootColor, "1A"), alpha(t.surface, "00"))))
                 .child(
                   h_flex()
-                    .items_stretch()
+                    .min_w(0)
+                    .items_center()
+                    .gap(8)
                     .child(
                       div()
-                        .w(28)
+                        .size(22)
                         .flex_none()
-                        .relative()
-                        // Continuous vertical optical-fiber stem exiting bottom of coordinator orb (x=12)
-                        .child(
-                          div()
-                            .absolute()
-                            .left(0)
-                            .right(0)
-                            .top(24)
-                            .bottom(0)
-                            .when(anyLive, (el) => el.child(pathLayer(PATH_TRUNK_GLOW, alpha(rootColor, "24"))))
-                            .child(pathLayer(PATH_TRUNK_FULL, alpha(rootColor, anyLive ? "CC" : "55")))
-                            .when(anyLive && effectsOn, (el) =>
-                              el.child(
-                                div()
-                                  .absolute()
-                                  .left(11)
-                                  .top(0)
-                                  .bottom(0)
-                                  .w(2)
-                                  .overflow_hidden()
-                                  .child(div().id("root-sp").absolute().left(0).w(2).h(10).rounded(1).bg(rootColor).loop("top", { from: -10, to: 22, period: 1000 }))
-                              )
-                            )
-                        )
-                        // Glowing coordinator orb centered at (x=12, y=15)
-                        .child(
-                          div()
-                            .absolute()
-                            .left(2)
-                            .top(5)
-                            .size(20)
-                            .rounded(10)
-                            .bg(alpha(rootColor, "20"))
-                            .border_1()
-                            .border_color(alpha(rootColor, "90"))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(renderProgramIcon(lead?.program, lead?.app || "antigravity", 11, rootColor))
-                        )
+                        .rounded(11)
+                        .bg(alpha(rootColor, "22"))
+                        .border_1()
+                        .border_color(alpha(rootColor, "85"))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(renderProgramIcon(lead?.program, lead?.app || "antigravity", 12, rootColor))
                     )
+                    .child(div().truncate().text_size(13).font_semibold().text_color(t.foreground).child(lead?.program?.name || lead?.app || s.coordinatorRoot))
+                    .when(workingCount > 1, (r) => r.child(this.badge(s.parallelCount(workingCount), rootColor)))
+                )
+                .child(div().flex_none().text_size(11).text_color(t.dim).child(lead?.address || ""))
+            );
+
+            // Subsequent Stage Layers with Unified GPU Bezier S-Curve Connectors between EVERY pair of layers!
+            for (let i = 1; i < dagLayers.length; i++) {
+              const prev = dagLayers[i - 1];
+              const cur = dagLayers[i];
+              dagChildren.push(this.renderDagConnector(`${prev.id}-${cur.id}`, prev, cur, t, effectsOn));
+
+              if (cur.items.length === 1) {
+                dagChildren.push(this.renderDagWorkerCard(cur.items[0], t, s, now, effectsOn, false));
+              } else if (cur.items.length === 2) {
+                // True side-by-side 2-column parallel stage (fed by 1->2 Bezier S-curve fan-out above & merged by 2->1 S-curve below!)
+                dagChildren.push(
+                  h_flex()
+                    .id(`dag-pair-${cur.id}`)
+                    .w_full()
+                    .gap(8)
+                    .items_stretch()
+                    .child(this.renderDagWorkerCard(cur.items[0], t, s, now, effectsOn, true))
+                    .child(this.renderDagWorkerCard(cur.items[1], t, s, now, effectsOn, true))
+                );
+              } else {
+                // 3+ parallel workers in one stage: unified Parallel Wave Stage Container (clean 1->1 ports)
+                dagChildren.push(
+                  v_flex()
+                    .id(`dag-wave-${cur.id}`)
+                    .w_full()
+                    .p(8)
+                    .gap(6)
+                    .rounded(10)
+                    .bg(alpha(cur.color, "0A"))
+                    .border_1()
+                    .border_color(alpha(cur.color, cur.live ? "45" : "28"))
                     .child(
                       h_flex()
-                        .relative()
-                        .overflow_hidden()
-                        .flex_1()
-                        .min_w(0)
-                        .mb(6)
-                        .px(10)
-                        .py(6)
-                        .rounded(9)
-                        .bg(t.surface)
-                        .border_1()
-                        .border_color(anyLive ? alpha(rootColor, "38") : alpha(t.border, "90"))
+                        .px(2)
                         .items_center()
                         .justify_between()
-                        .gap(6)
-                        .when(anyLive, (el) => el.child(gradientLayer(90, alpha(rootColor, "18"), alpha(t.surface, "00"))))
                         .child(
                           h_flex()
-                            .min_w(0)
                             .items_center()
                             .gap(6)
-                            .child(div().truncate().text_size(12).font_semibold().text_color(t.foreground).child(lead?.program?.name || lead?.app || s.coordinatorRoot))
-                            .when(workingCount > 1, (r) => r.child(this.badge(s.parallelCount(workingCount), rootColor)))
-                        )
-                        .child(div().flex_none().text_size(11).text_color(t.dim).child(lead?.address || ""))
-                    )
-                )
-                // Connected Worker Cards via Smooth GPU Cubic Bezier Curves!
-                .children(workerMeta.map((m, idx) => {
-                  const { w, chipText, col, isWorking, stuckIdle, isBlocked, branchCol } = m;
-                  const isLast = idx === workerMeta.length - 1;
-                  const wl = parseWhitelist(w);
-                  const brief = w.labels?.["caliper.brief"];
-                  const elapsed = w.since ? elapsedLabel(now - w.since) : "";
-
-                  const isLive = isWorking || isBlocked;
-                  const trunkContLive = !isLast && idx < lastLiveIdx;
-                  const calmWire = alpha(p.green, "65");
-                  // Smooth horizontal gradient welds the vertical spine color seamlessly into each branch's own stage color
-                  const branchCoreBg = isLive
-                    ? Background.linear_gradient(90, alpha(activeBusCol, "CC"), alpha(branchCol, "EE"))
-                    : calmWire;
-                  const branchGlowBg = Background.linear_gradient(90, alpha(activeBusCol, "24"), alpha(branchCol, "2A"));
-
-                  return h_flex()
-                    .id(`wtree-${w.address}`)
-                    .items_stretch()
-                    // Seamless Continuous Optical-Fiber Bezier Gutter (exact tangent weld at y=22%, zero gap, zero hard color snap!)
-                    .child(
-                      div()
-                        .w(28)
-                        .flex_none()
-                        .relative()
-                        // Case A: Active optical-fiber spine continues unbroken through this row to live sibling(s) below
-                        .when(trunkContLive, (g) =>
-                          g
-                            .child(div().absolute().inset_0().child(pathLayer(PATH_TRUNK_GLOW, alpha(activeBusCol, "24"))))
-                            .child(div().absolute().inset_0().child(pathLayer(PATH_TRUNK_FULL, alpha(activeBusCol, "CC"))))
-                            // Branch peels smoothly off the vertical spine at exact tangent point (12, 22%) and gradient-morphs to branchCol
-                            .when(isLive, (b) =>
-                              b.child(div().absolute().left(0).right(0).top(0).bottom(7).child(pathLayer(PATH_TURN_GLOW, branchGlowBg)))
-                            )
-                            .child(div().absolute().left(0).right(0).top(0).bottom(7).child(pathLayer(PATH_TURN_CORE, branchCoreBg)))
-                            // Clipped energy spark riding inside the vertical 2px core
-                            .when(effectsOn, (b) =>
-                              b.child(
-                                div()
-                                  .absolute()
-                                  .left(11)
-                                  .top(0)
-                                  .bottom(0)
-                                  .w(2)
-                                  .overflow_hidden()
-                                  .child(div().id(`sp-${w.address}`).absolute().left(0).w(2).h(14).rounded(1).bg(activeBusCol).loop("top", { from: -14, to: 88, period: 1050 }))
-                              )
-                            )
-                        )
-                        // Case B: This is the LAST live branch — continuous spine enters at y=0%, welds tangent at y=22% to any calm rows below, and curves smoothly into card center
-                        .when(!trunkContLive && isLive, (g) =>
-                          g
-                            .when(!isLast, (b) =>
-                              b.child(div().absolute().inset_0().child(pathLayer(PATH_TRUNK_LOWER, calmWire)))
-                            )
-                            .child(div().absolute().left(0).right(0).top(0).bottom(isLast ? 0 : 7).child(pathLayer(PATH_CURVE_GLOW, branchGlowBg)))
-                            .child(div().absolute().left(0).right(0).top(0).bottom(isLast ? 0 : 7).child(pathLayer(PATH_CURVE_CORE, branchCoreBg)))
-                        )
-                        // Case C: Calm completed branch below all live branches (unbroken vertical + tangent curve)
-                        .when(!trunkContLive && !isLive, (g) =>
-                          g
-                            .when(!isLast, (b) =>
-                              b.child(div().absolute().inset_0().child(pathLayer(PATH_TRUNK_FULL, calmWire)))
-                            )
-                            .child(div().absolute().left(0).right(0).top(0).bottom(isLast ? 0 : 7).child(pathLayer(isLast ? PATH_CURVE_CORE : PATH_TURN_CORE, calmWire)))
+                            .child(div().size(6).rounded(3).bg(cur.color))
+                            .child(div().text_size(11.5).font_semibold().text_color(cur.color).child(`${cur.title} · ${cur.items.length} ${zh ? "并行" : "parallel"}`))
                         )
                     )
-                    // Refined Border-Light Linear-Style Worker Card (click header to peek; ghost action footer!)
-                    .child(
-                      v_flex()
-                        .flex_1()
-                        .min_w(0)
-                        .pb(isLast ? 0 : 7)
-                        .child(
-                          v_flex()
-                            .id(`wk-${w.address}`)
-                            .relative()
-                            .rounded(10)
-                            .shadow_xs()
-                            .overflow_hidden()
-                            .bg(t.surface)
-                            .border_1()
-                            .border_color(isBlocked ? alpha(p.red, "80") : isWorking ? alpha(branchCol, "55") : alpha(t.border, "95"))
-                            .hover((el) => el.border_color(isWorking || isBlocked ? alpha(branchCol, "A0") : t.muted))
-                            .when(isWorking || isBlocked, (el) => el.child(gradientLayer(125, alpha(isBlocked ? p.red : branchCol, "1C"), alpha(t.surface, "00"))))
-                            // Subtle vertical port capsule centered on left edge where Bezier curve docks
-                            .child(
-                              div()
-                                .id(`port-${w.address}`)
-                                .absolute()
-                                .left(0)
-                                .top("32%")
-                                .h("36%")
-                                .w(2.5)
-                                .rounded(2)
-                                .bg(branchCol)
-                                .when(isWorking && effectsOn, (b) => b.loop("opacity", { from: 0.45, to: 1, period: 1000 }))
-                            )
-                            // Row 1: Clickable Identity Header (model icon + name + stage chip + live status)
-                            .child(
-                              h_flex()
-                                .id(`wkh-${w.address}`)
-                                .px(11)
-                                .pt(9)
-                                .pb(6)
-                                .gap(6)
-                                .items_center()
-                                .justify_between()
-                                .cursor_pointer()
-                                .on_click(() => run("terminal.peek", { terminal: w.address }))
-                                .child(
-                                  h_flex()
-                                    .min_w(0)
-                                    .items_center()
-                                    .gap(7)
-                                    .child(renderProgramIcon(w.program, w.template || w.app, 15, col))
-                                    .child(div().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground).child(w.name || w.address))
-                                    .child(this.badge(chipText, col))
-                                )
-                                .child(
-                                  h_flex()
-                                    .flex_none()
-                                    .items_center()
-                                    .gap(5)
-                                    .when(isWorking && effectsOn, (r) => r.child(svg(CHROME_ICON("spinner")).size(11).flex_none().text_color(branchCol).spin(900)))
-                                    .when(isBlocked, (r) => r.child(div().size(6).rounded(3).bg(p.red).loop("opacity", { from: 0.25, to: 1, period: 600 })))
-                                    .when(!isWorking && !isBlocked, (r) => r.child(uiIcon("check", 11, p.green)))
-                                    .child(div().text_size(11).font_medium().text_color(isWorking || isBlocked ? branchCol : t.dim).child(elapsed || (isBlocked ? s.stBlocked : isWorking ? s.stRunning : s.stDone)))
-                                )
-                            )
-                            .when(stuckIdle, (row) =>
-                              row.child(div().px(11).pb(4).text_size(11).font_medium().text_color(p.red).child(s.stuckWarn))
-                            )
-                            .when(wl.length > 0, (row) =>
-                              row.child(div().px(11).pb(5).truncate().text_size(11).text_color(t.dim).child(`${s.whitelist}: ${wl.slice(0, 3).join(", ")}`))
-                            )
-                            // Row 2: Borderless Ghost Action Strip (zero clunky boxed button soup!)
-                            .child(
-                              h_flex()
-                                .px(6)
-                                .py(4)
-                                .bg(alpha(t.background, "45"))
-                                .border_t(1)
-                                .border_color(alpha(t.border, "55"))
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                  h_flex()
-                                    .gap(2)
-                                    .child(this.ghostBtn(`pk-${w.address}`, s.peek, t, () => run("terminal.peek", { terminal: w.address }), "search"))
-                                    .child(this.ghostBtn(`sp-${w.address}`, s.split, t, () => run("terminal.keep", { terminal: w.address, place: "right" }), "pin"))
-                                    .when(Boolean(brief), (r) => r.child(this.ghostBtn(`br-${w.address}`, s.brief, t, () => this.openBriefPreview(brief), "file-text")))
-                                )
-                                .child(
-                                  h_flex()
-                                    .gap(2)
-                                    .when(stuckIdle, (r) => r.child(this.ghostBtn(`nd-${w.address}`, s.nudge, t, () => hc(["keys", w.address, "enter"]), null, p.amber)))
-                                    .when(isWorking, (r) => r.child(this.ghostBtn(`st-${w.address}`, s.stop, t, () => hc(["interrupt", w.address]), "x", p.red)))
-                                    .when(this.isCleanableWorker(w), (r) => r.child(this.ghostBtn(`cl-${w.address}`, s.clean, t, (_e, cx) => this.cleanWorker(w.address, cx), "check", p.green)))
-                                )
-                            )
-                        )
-                    );
-                }))
-            );
+                    .children(cur.items.map((m) => this.renderDagWorkerCard(m, t, s, now, effectsOn, false)))
+                );
+              }
+            }
+
+            return el.child(v_flex().w_full().children(dagChildren));
           })
       )
       // 4. Hardware LED Gate Matrix (collapses to sleek 1-line row when 0 gates!)
