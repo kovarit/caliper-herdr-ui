@@ -59,6 +59,7 @@ export default class CaliperPreview extends View {
 
   render() {
     const t = theme();
+    const s = settings() || {};
     const zh = shared("caliper.lang") !== "en";
     const p = props() || {};
     const start = Math.max(1, this.targetLine - 25);
@@ -131,11 +132,13 @@ export default class CaliperPreview extends View {
           .overflow_y_scrollbar()
           .p(10)
           .gap(1)
-          .when(this.loading, (el) => el.child(div().text_size(12.5).text_color(t.muted).child(zh ? "加载中..." : "Loading...")))
-          .when(Boolean(this.error), (el) => el.child(div().text_size(12.5).text_color(t.blocked).child(this.error)))
+          .when(this.loading, (el) => el.child(div().text_size(12).text_color(t.muted).child(zh ? "加载中..." : "Loading...")))
+          .when(Boolean(this.error), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.error)))
           .children(slice.map((text, i) => {
             const lineNo = start + i;
             const hit = lineNo === this.targetLine && this.targetLine > 1;
+            const codeLine = div().flex_1().min_w(0).text_size(s.font_size || 13).text_color(t.foreground).child(text || " ");
+            if (s.font_family) codeLine.font_family(s.font_family);
             return h_flex()
               .w_full()
               .items_start()
@@ -144,8 +147,8 @@ export default class CaliperPreview extends View {
               .gap(10)
               .rounded(4)
               .when(hit, (el) => el.bg(alpha(t.accent, "20")))
-              .child(div().w(38).flex_none().text_size(11.5).text_color(hit ? t.accent : t.dim).child(String(lineNo)))
-              .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.foreground).child(text || " "));
+              .child(div().w(38).flex_none().text_size(11).text_color(hit ? t.accent : t.dim).child(String(lineNo)))
+              .child(codeLine);
           }))
       );
   }

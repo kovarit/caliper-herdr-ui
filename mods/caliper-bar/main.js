@@ -161,7 +161,7 @@ export default class CaliperBar extends View {
                 .py(1)
                 .rounded(4)
                 .bg(alpha(t.accent, "20"))
-                .text_size(10.5)
+                .text_size(11)
                 .font_semibold()
                 .text_color(t.accent)
                 .child(zh ? "定制" : "CUSTOM")
@@ -179,7 +179,7 @@ export default class CaliperBar extends View {
                 .border_1()
                 .border_color(t.border)
                 .child(uiIcon("git-branch", 11, t.dim))
-                .child(div().text_size(11.5).text_color(t.muted).child(space.branch))
+                .child(div().text_size(12).text_color(t.muted).child(space.branch))
             )
           )
       )
@@ -223,7 +223,7 @@ export default class CaliperBar extends View {
                   .when(st.state === "idle", (el) => el.child(uiIcon(st.icon || "terminal", 11, t.dim)))
                   .child(div().min_w(0).truncate().text_size(12).font_medium().text_color(isWorking || isBlocked || isDone ? t.foreground : t.dim).child(label))
                   .when((st.count || 0) > 0 && isWorking, (el) =>
-                    el.child(div().px(4).rounded(99).bg(alpha(col, "28")).text_size(10.5).font_semibold().text_color(col).child(String(st.count)))
+                    el.child(div().px(4).rounded(99).bg(alpha(col, "28")).text_size(11).font_semibold().text_color(col).child(String(st.count)))
                   );
               }))
           )
@@ -288,7 +288,7 @@ export default class CaliperBar extends View {
               .border_color(sum.gateFailed > 0 ? alpha(t.blocked, "80") : t.border)
               .hover((el) => el.bg(t.hover))
               .on_click(() => run("caliper-deck.run_gates"))
-              .child(div().text_size(11.5).font_medium().text_color(t.dim).child(zh ? "门禁" : "GATES"))
+              .child(div().text_size(12).font_medium().text_color(t.dim).child(zh ? "门禁" : "GATES"))
               .children((gateLeds.length > 0 ? gateLeds : Array.from({ length: Math.max(1, sum.gateTotal || 3) }, () => "unver")).slice(0, 6).map((st, idx) => {
                 const col = st === "pass" ? green : st === "fail" ? t.blocked : st === "run" ? t.working : t.dim;
                 return div()

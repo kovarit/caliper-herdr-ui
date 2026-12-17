@@ -14,8 +14,10 @@ import {
 const CHROME_ICON = (name) => `mods/workspace-chrome/${name}.svg`;
 const SLIDE_MOTION = { duration: 240, easing: "ease-out" };
 
-// Pre-built immutable GPU vector paths for Top-Down Stage-to-Stage DAG S-curve connectors (100% responsive %)
+// Pre-built immutable GPU vector paths for Top-Down DAG S-curves, Hero Ring Gauge, and Blueprint connector
 const PATH_RECT = PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
+const PATH_H_LINE = PathBuilder.stroke(1.75).move_to("12%", "50%").line_to("88%", "50%").build();
+const PATH_RING_TRACK = PathBuilder.stroke(3.5).move_to(22, 4).arc_to(18, 18, 0, false, true, 22, 40).arc_to(18, 18, 0, false, true, 22, 4).build();
 const DAG_PATHS = {
   // 1 -> 1 centered vertical conduit
   c11: PathBuilder.stroke(2).move_to("50%", "0%").line_to("50%", "100%").build(),
@@ -36,6 +38,15 @@ const DAG_PATHS = {
   c22R: PathBuilder.stroke(2).move_to("75.5%", "0%").line_to("75.5%", "100%").build(),
   g22R: PathBuilder.stroke(7).move_to("75.5%", "0%").line_to("75.5%", "100%").build(),
 };
+
+function buildRingArc(fraction) {
+  const f = Math.max(0.02, Math.min(1, Number(fraction) || 0));
+  if (f >= 0.999) return PATH_RING_TRACK;
+  const angle = f * Math.PI * 2;
+  const endX = Math.round((22 + 18 * Math.sin(angle)) * 100) / 100;
+  const endY = Math.round((22 - 18 * Math.cos(angle)) * 100) / 100;
+  return PathBuilder.stroke(3.5).move_to(22, 4).arc_to(18, 18, 0, f > 0.5, true, endX, endY).build();
+}
 
 const pathLayer = (path, bg) => globalThis.window.paint_path(path, bg).absolute().top(0).left(0).size_full();
 const gradientLayer = (angle, fromCol, toCol) => pathLayer(PATH_RECT, Background.linear_gradient(angle, fromCol, toCol));
@@ -96,10 +107,10 @@ const DEFAULT_STAGES = [
 ];
 
 const LAUNCH_ROLES = [
-  { id: "search", tpl: "codex-search", tier: "low",    zh: "调研", en: "Search" },
-  { id: "arch",   tpl: "codex-arch",   tier: "high",   zh: "挑刺", en: "Arch" },
-  { id: "impl",   tpl: "codex-impl",   tier: "medium", zh: "施工", en: "Impl" },
-  { id: "review", tpl: "codex-review", tier: "medium", zh: "审查", en: "Review" },
+  { id: "search", icon: "search",      tpl: "codex-search", tier: "low",    zh: "调研", en: "Search" },
+  { id: "arch",   icon: "layers",      tpl: "codex-arch",   tier: "high",   zh: "挑刺", en: "Arch" },
+  { id: "impl",   icon: "terminal",    tpl: "codex-impl",   tier: "medium", zh: "施工", en: "Impl" },
+  { id: "review", icon: "git-compare", tpl: "codex-review", tier: "medium", zh: "审查", en: "Review" },
 ];
 
 const I18N = {
@@ -116,10 +127,20 @@ const I18N = {
     initPipeBtn: "生成 pipeline.json",
     whitelist: "白名单",
     dispatchTitle: "快捷派单",
+    sendBtn: "派发",
+    blueprintTitle: "待命协作流水线",
+    blueprintHint: "点选阶段切换派发角色",
+    guardTileTitle: "护栏状态",
+    guardSafe: "安全无风险",
+    pipeTileTitle: "流水线",
+    starterTitle: "快捷开干",
+    starter1: "深度调研当前仓库结构与入口",
+    starter2: "净室审查当前未提交变更 (P0/P1)",
+    starter3: "现场实跑全部客观门禁验收",
     modeLead: "→ 主控",
     modeDirect: "旁路",
-    dispatchPlaceholderLead: "给主控下达 Caliper 任务，点下方角色路由...",
-    dispatchPlaceholderDirect: "主控忙时旁路快查（自动回传主控）...",
+    dispatchPlaceholderLead: "输入任务指令，按回车或点派发...",
+    dispatchPlaceholderDirect: "旁路快查（完成后自动回传主控）...",
     dispatchEmptyHint: "请先输入任务简述再派发",
     noLeadHint: "当前标签页未检测到主控 Agent，请先启动主控或切到「旁路」模式",
     routedToLead: "已交主控编排",
@@ -198,10 +219,20 @@ const I18N = {
     initPipeBtn: "Init pipeline.json",
     whitelist: "Whitelist",
     dispatchTitle: "QUICK DISPATCH",
+    sendBtn: "Send",
+    blueprintTitle: "STANDBY PIPELINE",
+    blueprintHint: "Select stage for dispatch",
+    guardTileTitle: "Guard",
+    guardSafe: "All Clear",
+    pipeTileTitle: "Pipeline",
+    starterTitle: "QUICK STARTERS",
+    starter1: "Inspect repository architecture & entrypoints",
+    starter2: "Clean-room review uncommitted changes (P0/P1)",
+    starter3: "Run all objective verification gates",
     modeLead: "-> Lead",
     modeDirect: "Bypass",
-    dispatchPlaceholderLead: "Route Caliper task to coordinator...",
-    dispatchPlaceholderDirect: "Bypass spawn (auto-callbacks lead)...",
+    dispatchPlaceholderLead: "Describe task, press Enter to send...",
+    dispatchPlaceholderDirect: "Bypass task (auto-callbacks lead)...",
     dispatchEmptyHint: "Enter a task prompt first",
     noLeadHint: "No live coordinator agent in this tab; start one or switch to Bypass",
     routedToLead: "Routed to Coordinator",
@@ -520,6 +551,7 @@ export default class CaliperDeck extends View {
     this.tab = "cockpit";
     this.handle = cx.focus_handle();
     this.dispatchMode = "lead"; // "lead" (default: route via coordinator) | "direct" (bypass + callback)
+    this.selectedRole = "search";
     this.dispatchInput = InputState.new({ placeholder: I18N[currentLang()].dispatchPlaceholderLead });
     this.dispatchText = "";
     this.typing = false;
@@ -530,7 +562,10 @@ export default class CaliperDeck extends View {
     });
     this.dispatchInput.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.dispatchInput.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
-    this.dispatchInput.on("submit", (_e, cx) => this.quickSpawn(LAUNCH_ROLES[0], cx));
+    this.dispatchInput.on("submit", (_e, cx) => {
+      const roleSpec = LAUNCH_ROLES.find((r) => r.id === this.selectedRole) || LAUNCH_ROLES[0];
+      this.quickSpawn(roleSpec, cx);
+    });
 
     this.contextKey = "";
     this.repoGen = 0;
@@ -939,11 +974,11 @@ export default class CaliperDeck extends View {
     }
   }
 
-  quickSpawn(roleSpec, cx) {
+  quickSpawn(roleSpec, cx, overridePrompt = null) {
     const lang = currentLang();
     const zh = lang === "zh";
     const s = I18N[lang];
-    const prompt = (this.dispatchText || "").trim();
+    const prompt = (overridePrompt !== null ? String(overridePrompt) : (this.dispatchText || "")).trim();
     if (!prompt) {
       notify({ title: "Caliper", body: s.dispatchEmptyHint, level: "info" });
       return;
@@ -1452,7 +1487,7 @@ export default class CaliperDeck extends View {
       .rounded(5)
       .cursor_pointer()
       .items_center()
-      .text_size(11.5)
+      .text_size(12)
       .font_medium()
       .bg(t.raised)
       .text_color(t.muted)
@@ -1474,7 +1509,7 @@ export default class CaliperDeck extends View {
       .cursor_pointer()
       .items_center()
       .justify_center()
-      .text_size(11.5)
+      .text_size(12)
       .font_medium()
       .text_color(accentColor ? alpha(accentColor, "CC") : t.muted)
       .hover((el) => el.bg(accentColor ? alpha(accentColor, "1C") : t.hover).text_color(accentColor || t.foreground))
@@ -1514,7 +1549,7 @@ export default class CaliperDeck extends View {
           .items_center()
           .gap(5)
           .child(uiIcon(iconName, 12, color))
-          .child(div().text_size(11.5).text_color(t.dim).child(label))
+          .child(div().text_size(12).text_color(t.dim).child(label))
       )
       .child(div().text_size(14).font_semibold().text_color(color).child(String(value)));
   }
@@ -1567,10 +1602,57 @@ export default class CaliperDeck extends View {
       );
   }
 
-  renderContractOrReadiness(t, cx) {
+  segmentedMeter(passed, failed, total, t) {
+    const p = pal(t);
+    const segs = 12;
+    const safeTotal = Math.max(1, total);
+    const passN = total > 0 ? Math.round((passed / safeTotal) * segs) : 0;
+    const failN = total > 0 ? Math.round((failed / safeTotal) * segs) : 0;
+    return h_flex()
+      .w_full()
+      .h(6)
+      .gap(3)
+      .children(Array.from({ length: segs }, (_, i) => {
+        const col = i < passN ? p.green : i < passN + failN ? p.red : alpha(t.foreground, "12");
+        return div().flex_1().h(6).rounded(2).bg(col);
+      }));
+  }
+
+  renderRingGauge(passed, failed, total, t, cx) {
+    const p = pal(t);
+    const hasRun = passed > 0 || failed > 0;
+    const frac = total > 0 && hasRun ? (passed / total) : 0.28;
+    const ringCol = failed > 0 ? p.red : passed > 0 && passed === total ? p.green : passed > 0 ? p.amber : p.cyan;
+    const label = total === 0 ? "OK" : hasRun ? `${passed}/${total}` : `${total}`;
+    return div()
+      .id("hero-ring")
+      .size(44)
+      .flex_none()
+      .relative()
+      .cursor_pointer()
+      .on_click((_e, cx) => this.runAllGates(cx))
+      .child(pathLayer(PATH_RING_TRACK, alpha(t.foreground, "14")))
+      .child(pathLayer(buildRingArc(frac), hasRun ? ringCol : alpha(ringCol, "55")))
+      .child(
+        div()
+          .absolute()
+          .inset_0()
+          .flex()
+          .items_center()
+          .justify_center()
+          .text_size(11)
+          .font_semibold()
+          .text_color(hasRun ? ringCol : t.foreground)
+          .child(label)
+      );
+  }
+
+  renderHeroBento(t, cx, { passed, failed, riskFiles, highRiskCount, outScopeCount, untracked }) {
     const s = I18N[_frameLang];
     const p = pal(t);
     const rc = this.runContract;
+    const { cwd } = activeContext();
+    const repoName = (this.repoRoot || cwd || "workspace").split(/[\\/]/).filter(Boolean).pop() || "workspace";
 
     if (rc) {
       const p0 = Number(rc.p0 || 0);
@@ -1579,14 +1661,14 @@ export default class CaliperDeck extends View {
       return v_flex()
         .relative()
         .overflow_hidden()
-        .p(11)
-        .rounded(10)
+        .p(12)
+        .rounded(12)
         .shadow_xs()
         .bg(t.surface)
         .border_1()
-        .border_color(alpha(t.accent, "45"))
+        .border_color(alpha(p.cyan, "45"))
         .gap(8)
-        .child(gradientLayer(135, alpha(t.accent, "1E"), alpha(t.surface, "00")))
+        .child(gradientLayer(135, alpha(p.cyan, "22"), alpha(t.surface, "00")))
         .child(
           h_flex()
             .items_center()
@@ -1595,10 +1677,10 @@ export default class CaliperDeck extends View {
               h_flex()
                 .items_center()
                 .gap(6)
-                .child(div().size(6).rounded(3).bg(t.accent))
-                .child(div().text_size(11).font_semibold().text_color(t.accent).child(s.contractTitle))
+                .child(div().size(6).rounded(3).bg(p.cyan))
+                .child(div().text_size(11).font_semibold().text_color(p.cyan).child(s.contractTitle))
             )
-            .when(Boolean(rc.playbook), (el) => el.child(this.badge(String(rc.playbook), t.accent)))
+            .when(Boolean(rc.playbook), (el) => el.child(this.badge(String(rc.playbook), p.cyan)))
         )
         .when(Boolean(rc.goal), (el) =>
           el.child(div().text_size(13).font_semibold().text_color(t.foreground).child(String(rc.goal)))
@@ -1608,7 +1690,7 @@ export default class CaliperDeck extends View {
             .gap(6)
             .child(this.metricCard("x", "P0", p0, p0 > 0 ? p.red : p.green, t))
             .child(this.metricCard("clock", "P1", p1, p1 > 0 ? p.amber : p.green, t))
-            .when(Boolean(rc.metric), (el) => el.child(this.metricCard("layers", rc.metric.name || "Delta", rc.metric.value || "-", t.accent, t)))
+            .when(Boolean(rc.metric), (el) => el.child(this.metricCard("layers", rc.metric.name || "Delta", rc.metric.value || "-", p.cyan, t)))
         )
         .when(wl.length > 0, (el) =>
           el.child(
@@ -1620,134 +1702,399 @@ export default class CaliperDeck extends View {
         );
     }
 
-    // Sleek 1-line Repo Readiness Status Bar (zero bulky card chrome!)
+    const guardCol = highRiskCount > 0 ? p.red : riskFiles.length > 0 ? p.amber : p.green;
+    const pipeCol = this.customStages ? p.cyan : p.violet;
+    const heroCol = failed > 0 ? p.red : passed > 0 && passed === this.gates.length ? p.green : p.cyan;
+
+    // Asymmetric Luminous Bento Grid (Dribbble / Railway style: Hero Ring Tile + 2 Stacked Micro-Telemetry Tiles)
     return h_flex()
-      .px(2)
-      .py(2)
-      .items_center()
-      .justify_between()
+      .w_full()
       .gap(8)
+      .items_stretch()
+      // Left Large Bento Tile: Radial GPU Ring Gauge + Repo Identity + AGENTS.md shield
       .child(
         h_flex()
-          .items_center()
+          .flex_1()
+          .min_w(0)
+          .relative()
+          .overflow_hidden()
+          .p(11)
           .gap(10)
+          .rounded(12)
+          .shadow_xs()
+          .bg(t.surface)
+          .border_1()
+          .border_color(alpha(t.foreground, "14"))
+          .items_center()
+          .child(gradientLayer(135, alpha(heroCol, "1E"), alpha(t.surface, "00")))
+          .child(this.renderRingGauge(passed, failed, this.gates.length, t, cx))
           .child(
-            h_flex()
-              .items_center()
-              .gap(5)
-              .child(div().size(6).rounded(3).bg(this.hasAgentsMd ? p.green : t.dim))
-              .child(div().text_size(11.5).font_medium().text_color(this.hasAgentsMd ? t.foreground : t.dim).child(s.agentsReady))
-          )
-          .child(div().w(1).h(10).bg(t.border))
-          .child(
-            h_flex()
-              .items_center()
-              .gap(5)
-              .child(div().size(6).rounded(3).bg(this.customStages ? t.accent : t.dim))
-              .child(div().text_size(11.5).text_color(this.customStages ? t.foreground : t.muted).child(this.customStages ? s.customPipe : s.defaultPipe))
+            v_flex()
+              .flex_1()
+              .min_w(0)
+              .gap(4)
+              .child(div().truncate().text_size(13).font_semibold().text_color(t.foreground).child(repoName))
+              .child(
+                h_flex()
+                  .items_center()
+                  .gap(5)
+                  .when(Boolean(this.gitBranch), (el) =>
+                    el.child(
+                      h_flex()
+                        .items_center()
+                        .gap(3)
+                        .child(uiIcon("git-branch", 11, t.dim))
+                        .child(div().truncate().text_size(11).text_color(t.muted).child(this.gitBranch))
+                    )
+                  )
+              )
+              .child(
+                h_flex()
+                  .items_center()
+                  .gap(4)
+                  .child(div().size(6).rounded(3).bg(this.hasAgentsMd ? p.green : t.dim))
+                  .child(div().text_size(11).font_medium().text_color(this.hasAgentsMd ? p.green : t.dim).child(this.hasAgentsMd ? s.agentsReady : `${s.agentsReady} ${s.missing}`))
+              )
           )
       )
-      .when(!this.customStages, (el) =>
-        el.child(this.ghostBtn("init-pipe", "pipeline.json", t, (_e, cx) => this.initCustomPipelineFile(cx), "plus", t.accent))
+      // Right Stacked Bento Pair: Guard Status Tile + Pipeline Mode Tile
+      .child(
+        v_flex()
+          .w(122)
+          .flex_none()
+          .gap(6)
+          // Top Mini Tile: Guard Status (click to toggle risk list)
+          .child(
+            v_flex()
+              .id("bento-guard")
+              .flex_1()
+              .relative()
+              .overflow_hidden()
+              .px(10)
+              .py(7)
+              .rounded(10)
+              .cursor_pointer()
+              .bg(t.surface)
+              .border_1()
+              .border_color(riskFiles.length > 0 ? alpha(guardCol, "48") : alpha(t.foreground, "12"))
+              .hover((el) => el.border_color(alpha(guardCol, "80")))
+              .on_click((_e, cx) => { if (riskFiles.length > 0) { this.riskExpanded = !this.riskExpanded; cx.notify(); } })
+              .justify_between()
+              .child(gradientLayer(145, alpha(guardCol, "1A"), alpha(t.surface, "00")))
+              .child(
+                h_flex()
+                  .items_center()
+                  .justify_between()
+                  .child(div().text_size(11).text_color(t.dim).child(s.guardTileTitle))
+                  .child(div().size(6).rounded(3).bg(guardCol))
+              )
+              .child(
+                div()
+                  .truncate()
+                  .text_size(12)
+                  .font_semibold()
+                  .text_color(guardCol)
+                  .child(riskFiles.length === 0 ? s.guardSafe : s.riskSummary(highRiskCount, outScopeCount, untracked.length))
+              )
+          )
+          // Bottom Mini Tile: Pipeline Mode (click to init pipeline.json if default)
+          .child(
+            v_flex()
+              .id("bento-pipe")
+              .flex_1()
+              .relative()
+              .overflow_hidden()
+              .px(10)
+              .py(7)
+              .rounded(10)
+              .cursor_pointer()
+              .bg(t.surface)
+              .border_1()
+              .border_color(alpha(t.foreground, "12"))
+              .hover((el) => el.border_color(alpha(pipeCol, "75")))
+              .on_click((_e, cx) => { if (!this.customStages) this.initCustomPipelineFile(cx); })
+              .justify_between()
+              .child(gradientLayer(145, alpha(pipeCol, "1A"), alpha(t.surface, "00")))
+              .child(
+                h_flex()
+                  .items_center()
+                  .justify_between()
+                  .child(div().text_size(11).text_color(t.dim).child(s.pipeTileTitle))
+                  .when(!this.customStages, (el) => el.child(uiIcon("plus", 11, pipeCol)))
+                  .when(Boolean(this.customStages), (el) => el.child(div().size(6).rounded(3).bg(pipeCol)))
+              )
+              .child(
+                div()
+                  .truncate()
+                  .text_size(12)
+                  .font_semibold()
+                  .text_color(this.customStages ? pipeCol : t.foreground)
+                  .child(this.customStages ? s.customPipe : s.defaultPipe)
+              )
+          )
       );
   }
 
-  renderQuickDispatch(t, cx) {
+  renderStandbyBlueprint(t, cx) {
+    const lang = _frameLang;
+    const s = I18N[lang];
+    const p = pal(t);
+    const activeRoleObj = LAUNCH_ROLES.find((r) => r.id === this.selectedRole) || LAUNCH_ROLES[0];
+    const activeCol = roleColor(activeRoleObj.id, t);
+    const starters = [
+      { id: "st-1", icon: "search", col: p.cyan, label: s.starter1, onClick: (_e, cx) => this.quickSpawn(LAUNCH_ROLES[0], cx, s.starter1) },
+      { id: "st-2", icon: "git-compare", col: p.green, label: s.starter2, onClick: (_e, cx) => this.quickSpawn(LAUNCH_ROLES[3], cx, s.starter2) },
+      { id: "st-3", icon: "circle-check", col: p.amber, label: s.starter3, onClick: (_e, cx) => this.runAllGates(cx) },
+    ];
+
+    return v_flex()
+      .relative()
+      .overflow_hidden()
+      .p(11)
+      .gap(10)
+      .rounded(12)
+      .shadow_xs()
+      .bg(t.surface)
+      .border_1()
+      .border_color(alpha(t.foreground, "14"))
+      .child(gradientLayer(160, alpha(activeCol, "14"), alpha(t.surface, "00")))
+      .child(
+        h_flex()
+          .items_center()
+          .justify_between()
+          .child(div().text_size(11).font_semibold().text_color(t.dim).child(s.blueprintTitle))
+          .child(div().text_size(11).text_color(t.dim).child(s.blueprintHint))
+      )
+      // Connected 4-Node Luminous Pipeline Blueprint (clean arrow connectors between opaque tinted cards, zero bleed!)
+      .child(
+        h_flex()
+          .w_full()
+          .items_center()
+          .gap(3)
+          .children(LAUNCH_ROLES.flatMap((r, idx) => {
+            const rc = roleColor(r.id, t);
+            const selected = this.selectedRole === r.id;
+            const node = v_flex()
+              .id(`bp-${r.id}`)
+              .flex_1()
+              .relative()
+              .overflow_hidden()
+              .py(8)
+              .px(3)
+              .gap(5)
+              .rounded(10)
+              .cursor_pointer()
+              .items_center()
+              .bg(t.background)
+              .border_1()
+              .border_color(selected ? alpha(rc, "95") : alpha(t.foreground, "12"))
+              .hover((el) => el.border_color(alpha(rc, "80")))
+              .on_click((_e, cx) => { this.selectedRole = r.id; cx.notify(); })
+              .on_mouse_down("right", (_e, cx) => this.openTemplatePreview(r.tpl, cx))
+              .when(selected, (el) => el.child(gradientLayer(155, alpha(rc, "2C"), alpha(t.background, "00"))))
+              .child(
+                div()
+                  .size(26)
+                  .rounded(13)
+                  .bg(selected ? alpha(rc, "2E") : alpha(rc, "16"))
+                  .border_1()
+                  .border_color(selected ? rc : alpha(rc, "48"))
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .child(uiIcon(r.icon, 12, rc))
+              )
+              .child(div().text_size(12).font_medium().text_color(selected ? t.foreground : t.muted).child(lang === "zh" ? r.zh : r.en));
+
+            if (idx === LAUNCH_ROLES.length - 1) return [node];
+            return [node, uiIcon("chevron-right", 11, alpha(rc, selected ? "CC" : "45"))];
+          }))
+      )
+      // Contextual Quick-Starter Chips (eliminates sterile empty state & gives 1-click utility!)
+      .child(
+        v_flex()
+          .pt(8)
+          .border_t(1)
+          .border_color(alpha(t.foreground, "0E"))
+          .gap(4)
+          .child(div().pb(2).text_size(11).font_semibold().text_color(t.dim).child(s.starterTitle))
+          .children(starters.map((st) =>
+            h_flex()
+              .id(st.id)
+              .px(8)
+              .py(6)
+              .gap(8)
+              .rounded(8)
+              .cursor_pointer()
+              .items_center()
+              .justify_between()
+              .bg(alpha(t.background, "75"))
+              .border_1()
+              .border_color(alpha(t.foreground, "0D"))
+              .hover((el) => el.bg(alpha(st.col, "16")).border_color(alpha(st.col, "45")))
+              .on_click(st.onClick)
+              .child(
+                h_flex()
+                  .min_w(0)
+                  .items_center()
+                  .gap(7)
+                  .child(uiIcon(st.icon, 12, st.col))
+                  .child(div().truncate().text_size(12).text_color(t.foreground).child(st.label))
+              )
+              .child(uiIcon("chevron-right", 11, t.dim))
+          ))
+      );
+  }
+
+  renderCommandIsland(t, cx, ws) {
     const lang = _frameLang;
     const s = I18N[lang];
     const p = pal(t);
     const isLead = this.dispatchMode === "lead";
+    const activeRole = LAUNCH_ROLES.find((r) => r.id === this.selectedRole) || LAUNCH_ROLES[0];
+    const activeCol = roleColor(activeRole.id, t);
+    const { workers } = ws;
+    const doneCount = workers.filter((w) => this.isCleanableWorker(w)).length;
+
     return v_flex()
-      .rounded(10)
-      .shadow_xs()
-      .bg(t.surface)
-      .border_1()
-      .border_color(this.typing ? alpha(t.accent, "90") : alpha(t.border, "CC"))
-      .overflow_hidden()
-      // Top Composer Row: borderless input + inline mode toggle
+      .w_full()
+      .px(12)
+      .pt(8)
+      .pb(10)
+      .gap(8)
+      .bg(t.chrome)
+      .border_t(1)
+      .border_color(alpha(t.foreground, "12"))
+      // Floating Luminous Command Composer Island (anchored at bottom like Cursor / Warp / Raycast!)
       .child(
-        h_flex()
-          .px(10)
-          .py(6)
-          .gap(6)
-          .items_center()
-          .child(
-            div()
-              .id("dispatch-input-box")
-              .flex_1()
-              .min_w(0)
-              .h(26)
-              .flex()
-              .items_center()
-              .cursor_text()
-              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-              .child(Input.new(this.dispatchInput).h_full().text_size(13).text_color(t.foreground))
-          )
+        v_flex()
+          .relative()
+          .overflow_hidden()
+          .rounded(12)
+          .shadow_sm()
+          .bg(t.surface)
+          .border_1()
+          .border_color(this.typing ? alpha(activeCol, "95") : alpha(activeCol, "38"))
+          .child(gradientLayer(155, alpha(activeCol, "18"), alpha(t.surface, "00")))
+          // Top Mode & Role Selector Strip
           .child(
             h_flex()
-              .flex_none()
-              .p(2)
-              .gap(1)
-              .rounded(6)
-              .bg(t.background)
+              .px(8)
+              .pt(7)
+              .pb(5)
+              .items_center()
+              .justify_between()
+              .gap(4)
               .child(
-                div()
-                  .id("dm-lead")
-                  .px(6)
-                  .py(2)
-                  .rounded(4)
-                  .cursor_pointer()
-                  .text_size(11)
-                  .font_semibold()
-                  .when(isLead, (el) => el.bg(alpha(t.accent, "26")))
-                  .text_color(isLead ? t.accent : t.dim)
-                  .on_click((_e, cx) => { this.dispatchMode = "lead"; cx.notify(); })
-                  .child(s.modeLead)
+                h_flex()
+                  .gap(3)
+                  .children(LAUNCH_ROLES.map((r) => {
+                    const rc = roleColor(r.id, t);
+                    const on = this.selectedRole === r.id;
+                    return h_flex()
+                      .id(`launch-${r.id}`)
+                      .px(6)
+                      .py(3)
+                      .gap(4)
+                      .rounded(6)
+                      .cursor_pointer()
+                      .items_center()
+                      .when(on, (el) => el.bg(alpha(rc, "26")))
+                      .hover((el) => el.bg(alpha(rc, on ? "30" : "18")))
+                      .on_click((_e, cx) => { this.selectedRole = r.id; cx.notify(); })
+                      .on_mouse_down("right", (_e, cx) => this.openTemplatePreview(r.tpl, cx))
+                      .child(div().size(5).rounded(3).bg(rc))
+                      .child(div().text_size(11).font_medium().text_color(on ? t.foreground : t.muted).child(lang === "zh" ? r.zh : r.en));
+                  }))
               )
               .child(
+                h_flex()
+                  .flex_none()
+                  .p(2)
+                  .gap(1)
+                  .rounded(6)
+                  .bg(alpha(t.background, "B0"))
+                  .child(
+                    div()
+                      .id("dm-lead")
+                      .px(5)
+                      .py(2)
+                      .rounded(4)
+                      .cursor_pointer()
+                      .text_size(11)
+                      .font_semibold()
+                      .when(isLead, (el) => el.bg(alpha(t.accent, "2C")))
+                      .text_color(isLead ? t.accent : t.dim)
+                      .on_click((_e, cx) => { this.dispatchMode = "lead"; cx.notify(); })
+                      .child(s.modeLead)
+                  )
+                  .child(
+                    div()
+                      .id("dm-direct")
+                      .px(5)
+                      .py(2)
+                      .rounded(4)
+                      .cursor_pointer()
+                      .text_size(11)
+                      .font_semibold()
+                      .when(!isLead, (el) => el.bg(alpha(p.amber, "2C")))
+                      .text_color(!isLead ? p.amber : t.dim)
+                      .on_click((_e, cx) => { this.dispatchMode = "direct"; cx.notify(); })
+                      .child(s.modeDirect)
+                  )
+              )
+          )
+          // Input + Luminous Primary Dispatch CTA
+          .child(
+            h_flex()
+              .px(8)
+              .pt(2)
+              .pb(8)
+              .gap(6)
+              .items_center()
+              .child(
                 div()
-                  .id("dm-direct")
-                  .px(6)
-                  .py(2)
-                  .rounded(4)
+                  .id("dispatch-input-box")
+                  .flex_1()
+                  .min_w(0)
+                  .h(30)
+                  .px(8)
+                  .rounded(8)
+                  .bg(alpha(t.background, "B0"))
+                  .border_1()
+                  .border_color(this.typing ? alpha(activeCol, "75") : alpha(t.foreground, "10"))
+                  .flex()
+                  .items_center()
+                  .cursor_text()
+                  .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                  .child(Input.new(this.dispatchInput).h_full().text_size(13).text_color(t.foreground))
+              )
+              .child(
+                h_flex()
+                  .id("dispatch-send")
+                  .h(30)
+                  .px(11)
+                  .gap(4)
+                  .rounded(8)
                   .cursor_pointer()
-                  .text_size(11)
-                  .font_semibold()
-                  .when(!isLead, (el) => el.bg(alpha(p.amber, "26")))
-                  .text_color(!isLead ? p.amber : t.dim)
-                  .on_click((_e, cx) => { this.dispatchMode = "direct"; cx.notify(); })
-                  .child(s.modeDirect)
+                  .items_center()
+                  .justify_center()
+                  .bg(alpha(activeCol, "32"))
+                  .border_1()
+                  .border_color(alpha(activeCol, "85"))
+                  .hover((el) => el.bg(alpha(activeCol, "48")))
+                  .on_click((_e, cx) => this.quickSpawn(activeRole, cx))
+                  .child(div().text_size(12).font_semibold().text_color(t.foreground).child(s.sendBtn))
               )
           )
       )
-      // Bottom Ghost Role Strip (borderless inside unified composer!)
+      // Slim Bottom Action Bar (Run Gates + Clean Done)
       .child(
         h_flex()
           .w_full()
-          .px(6)
-          .py(4)
-          .gap(2)
-          .bg(alpha(t.background, "55"))
-          .border_t(1)
-          .border_color(alpha(t.border, "70"))
-          .children(LAUNCH_ROLES.map((r) => {
-            const rc = roleColor(r.id, t);
-            return h_flex()
-              .id(`launch-${r.id}`)
-              .flex_1()
-              .py(4)
-              .px(4)
-              .gap(5)
-              .rounded(6)
-              .cursor_pointer()
-              .items_center()
-              .justify_center()
-              .hover((el) => el.bg(alpha(rc, "1A")))
-              .on_click((_e, cx) => this.quickSpawn(r, cx))
-              .on_mouse_down("right", (_e, cx) => this.openTemplatePreview(r.tpl, cx))
-              .child(div().size(5).rounded(3).bg(rc))
-              .child(div().text_size(11.5).font_medium().text_color(t.muted).hover((el) => el.text_color(t.foreground)).child(lang === "zh" ? r.zh : r.en));
-          }))
+          .gap(6)
+          .child(this.btn("ft-gates", this.runningGates ? s.running : s.runAll, t, (_e, cx) => this.runAllGates(cx), true, true, "circle-check"))
+          .child(this.btn("ft-clean", s.cleanDone(doneCount), t, (_e, cx) => this.cleanDoneWorkers(cx), false, true))
       );
   }
 
@@ -1885,7 +2232,7 @@ export default class CaliperDeck extends View {
                 .items_center()
                 .gap(5)
                 .child(renderProgramIcon(w.program, w.template || w.app, 14, col))
-                .child(div().min_w(0).truncate().text_size(12.5).font_semibold().text_color(t.foreground).child(w.name || w.address))
+                .child(div().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground).child(w.name || w.address))
             )
             .child(
               h_flex()
@@ -2020,327 +2367,296 @@ export default class CaliperDeck extends View {
     const failed = results.filter((r) => !r.running && r.code !== 0).length;
     const pct = this.gates.length ? Math.round((passed / this.gates.length) * 100) : 0;
 
+    const heroCol = failed > 0 ? pal(t).red : passed > 0 && passed === this.gates.length ? pal(t).green : orderedWorkers.some((w) => w.status === "working") ? roleColor(inferRole(orderedWorkers.find((w) => w.status === "working"), this.customStages), t) : pal(t).cyan;
+
     return v_flex()
       .flex_1()
       .min_h(0)
-      .overflow_y_scrollbar()
-      .p(12)
-      .gap(11)
-      // 1. Task Contract OR Repo Readiness LEDs
-      .child(this.renderContractOrReadiness(t, cx))
-      // 2. Interactive Quick Dispatch Launcher
-      .child(this.renderQuickDispatch(t, cx))
-      // 3. GPU Vector Bezier Live Worker Topology
+      .relative()
+      // Subtle top ambient aurora wash (breaks flat black void into atmospheric depth)
+      .child(
+        div()
+          .absolute()
+          .left(0)
+          .right(0)
+          .top(0)
+          .h(120)
+          .child(gradientLayer(180, alpha(heroCol, "12"), alpha(t.background, "00")))
+      )
       .child(
         v_flex()
-          .gap(8)
-          .child(
-            h_flex()
-              .px(2)
-              .items_center()
-              .justify_between()
-              .child(div().text_size(11).font_semibold().text_color(t.dim).child(s.workersTitle(orderedWorkers.length)))
-              .when(orderedWorkers.length > 0, (el) =>
-                el.child(
-                  h_flex()
-                    .gap(2)
-                    .child(this.ghostBtn("tile-grid", s.tileGrid, t, () => this.tileAllWorkers(), "layers"))
-                    .when(hasDockedWorkers, (r) => r.child(this.ghostBtn("park-grid", s.parkAll, t, () => this.parkAllWorkers(), "pin-off")))
-                )
-              )
-          )
-          .when(orderedWorkers.length === 0, (el) =>
+          .size_full()
+          .overflow_y_scrollbar()
+          .p(12)
+          .gap(10)
+          // 1. Asymmetric Luminous Hero Bento (Ring Gauge + Repo + Guard/Pipeline Micro-Tiles, or Task Contract)
+          .child(this.renderHeroBento(t, cx, { passed, failed, riskFiles, highRiskCount, outScopeCount, untracked }))
+          // 2. Center Stage: Interactive Standby Pipeline Blueprint (idle) OR Top-Down GPU S-Curve DAG (live!)
+          .when(orderedWorkers.length === 0, (el) => el.child(this.renderStandbyBlueprint(t, cx)))
+          .when(orderedWorkers.length > 0, (el) =>
             el.child(
-              h_flex()
-                .px(12)
-                .py(10)
+              v_flex()
                 .gap(8)
-                .rounded(10)
-                .bg(alpha(t.surface, "80"))
-                .border_1()
-                .border_color(alpha(t.border, "70"))
-                .items_center()
-                .child(div().size(6).rounded(3).bg(t.dim))
-                .child(div().text_size(12).text_color(t.dim).child(s.idleWorkers))
-            )
-          )
-          .when(orderedWorkers.length > 0, (el) => {
-            const p = pal(t);
-            const lang = _frameLang;
-            const zh = lang === "zh";
-            const workerMeta = orderedWorkers.map((w) => {
-              const role = inferRole(w, this.customStages);
-              const chipText = formatWorkerStageChip(w, role, lang);
-              const col = roleColor(role, t);
-              const isWorking = w.status === "working";
-              const stuckIdle = w.status === "idle" && (w.turn === 0 || w.turn === undefined) && w.since && (now - w.since > 20000);
-              const isBlocked = stuckIdle || w.status === "blocked" || w.status === "error";
-              const isLive = isWorking || isBlocked;
-              const branchCol = isBlocked ? p.red : isWorking ? col : p.green;
-              return { w, role, chipText, col, isWorking, stuckIdle, isBlocked, isLive, branchCol };
-            });
-
-            // Group workers into ordered Stage-to-Stage DAG Layers (GitHub Actions / LangGraph Studio style!)
-            const stageDefs = (this.customStages || DEFAULT_STAGES).filter((st) => st.id !== "gate");
-            const stageOrder = [...stageDefs.map((st) => st.id), "worker"];
-            const stageTitles = new Map(stageDefs.map((st) => [st.id, typeof st.title === "string" ? st.title : (st.title?.[lang] || st.id)]));
-            const grouped = new Map();
-            for (const m of workerMeta) {
-              if (!grouped.has(m.role)) grouped.set(m.role, []);
-              grouped.get(m.role).push(m);
-            }
-            const orderedRoles = [
-              ...stageOrder.filter((id) => grouped.has(id)),
-              ...[...grouped.keys()].filter((id) => !stageOrder.includes(id)),
-            ];
-
-            const workingCount = workerMeta.filter((m) => m.isWorking).length;
-            const hasBlockedAny = workerMeta.some((m) => m.isBlocked);
-            const firstLive = workerMeta.find((m) => m.isWorking);
-            const rootColor = hasBlockedAny && workingCount === 0 ? p.red : firstLive ? firstLive.col : p.green;
-            const rootLayer = {
-              id: "root",
-              split: false,
-              live: workingCount > 0 || hasBlockedAny,
-              color: rootColor,
-              items: [],
-            };
-
-            const dagLayers = [
-              rootLayer,
-              ...orderedRoles.map((roleId) => {
-                const items = grouped.get(roleId);
-                const live = items.some((m) => m.isLive);
-                const blocked = items.some((m) => m.isBlocked);
-                const stageCol = blocked && !items.some((m) => m.isWorking) ? p.red : live ? roleColor(roleId, t) : p.green;
-                return {
-                  id: roleId,
-                  title: stageTitles.get(roleId) || roleId.toUpperCase(),
-                  split: items.length === 2,
-                  live,
-                  color: stageCol,
-                  items,
-                };
-              }),
-            ];
-
-            const dagChildren = [];
-            // Layer 0: Centered Coordinator Root Node
-            dagChildren.push(
-              h_flex()
-                .id("dag-root")
-                .relative()
-                .overflow_hidden()
-                .w_full()
-                .px(11)
-                .py(8)
-                .rounded(10)
-                .shadow_xs()
-                .bg(t.surface)
-                .border_1()
-                .border_color(rootLayer.live ? alpha(rootColor, "50") : alpha(t.border, "95"))
-                .items_center()
-                .justify_between()
-                .gap(8)
-                .when(rootLayer.live, (r) => r.child(gradientLayer(90, alpha(rootColor, "1A"), alpha(t.surface, "00"))))
                 .child(
                   h_flex()
-                    .min_w(0)
+                    .px(2)
                     .items_center()
-                    .gap(8)
-                    .child(
-                      div()
-                        .size(22)
-                        .flex_none()
-                        .rounded(11)
-                        .bg(alpha(rootColor, "22"))
-                        .border_1()
-                        .border_color(alpha(rootColor, "85"))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(renderProgramIcon(lead?.program, lead?.app || "antigravity", 12, rootColor))
-                    )
-                    .child(div().truncate().text_size(13).font_semibold().text_color(t.foreground).child(lead?.program?.name || lead?.app || s.coordinatorRoot))
-                    .when(workingCount > 1, (r) => r.child(this.badge(s.parallelCount(workingCount), rootColor)))
-                )
-                .child(div().flex_none().text_size(11).text_color(t.dim).child(lead?.address || ""))
-            );
-
-            // Subsequent Stage Layers with Unified GPU Bezier S-Curve Connectors between EVERY pair of layers!
-            for (let i = 1; i < dagLayers.length; i++) {
-              const prev = dagLayers[i - 1];
-              const cur = dagLayers[i];
-              dagChildren.push(this.renderDagConnector(`${prev.id}-${cur.id}`, prev, cur, t, effectsOn));
-
-              if (cur.items.length === 1) {
-                dagChildren.push(this.renderDagWorkerCard(cur.items[0], t, s, now, effectsOn, false));
-              } else if (cur.items.length === 2) {
-                // True side-by-side 2-column parallel stage (fed by 1->2 Bezier S-curve fan-out above & merged by 2->1 S-curve below!)
-                dagChildren.push(
-                  h_flex()
-                    .id(`dag-pair-${cur.id}`)
-                    .w_full()
-                    .gap(8)
-                    .items_stretch()
-                    .child(this.renderDagWorkerCard(cur.items[0], t, s, now, effectsOn, true))
-                    .child(this.renderDagWorkerCard(cur.items[1], t, s, now, effectsOn, true))
-                );
-              } else {
-                // 3+ parallel workers in one stage: unified Parallel Wave Stage Container (clean 1->1 ports)
-                dagChildren.push(
-                  v_flex()
-                    .id(`dag-wave-${cur.id}`)
-                    .w_full()
-                    .p(8)
-                    .gap(6)
-                    .rounded(10)
-                    .bg(alpha(cur.color, "0A"))
-                    .border_1()
-                    .border_color(alpha(cur.color, cur.live ? "45" : "28"))
+                    .justify_between()
+                    .child(div().text_size(11).font_semibold().text_color(t.dim).child(s.workersTitle(orderedWorkers.length)))
                     .child(
                       h_flex()
-                        .px(2)
-                        .items_center()
-                        .justify_between()
-                        .child(
-                          h_flex()
-                            .items_center()
-                            .gap(6)
-                            .child(div().size(6).rounded(3).bg(cur.color))
-                            .child(div().text_size(11.5).font_semibold().text_color(cur.color).child(`${cur.title} · ${cur.items.length} ${zh ? "并行" : "parallel"}`))
-                        )
+                        .gap(2)
+                        .child(this.ghostBtn("tile-grid", s.tileGrid, t, () => this.tileAllWorkers(), "layers"))
+                        .when(hasDockedWorkers, (r) => r.child(this.ghostBtn("park-grid", s.parkAll, t, () => this.parkAllWorkers(), "pin-off")))
                     )
-                    .children(cur.items.map((m) => this.renderDagWorkerCard(m, t, s, now, effectsOn, false)))
-                );
-              }
-            }
+                )
+                .child((() => {
+                  const p = pal(t);
+                  const lang = _frameLang;
+                  const zh = lang === "zh";
+                  const workerMeta = orderedWorkers.map((w) => {
+                    const role = inferRole(w, this.customStages);
+                    const chipText = formatWorkerStageChip(w, role, lang);
+                    const col = roleColor(role, t);
+                    const isWorking = w.status === "working";
+                    const stuckIdle = w.status === "idle" && (w.turn === 0 || w.turn === undefined) && w.since && (now - w.since > 20000);
+                    const isBlocked = stuckIdle || w.status === "blocked" || w.status === "error";
+                    const isLive = isWorking || isBlocked;
+                    const branchCol = isBlocked ? p.red : isWorking ? col : p.green;
+                    return { w, role, chipText, col, isWorking, stuckIdle, isBlocked, isLive, branchCol };
+                  });
 
-            return el.child(v_flex().w_full().children(dagChildren));
-          })
-      )
-      // 4. Hardware LED Gate Matrix (collapses to sleek 1-line row when 0 gates!)
-      .child(
-        this.gates.length === 0
-          ? h_flex()
-              .px(10)
-              .py(7)
-              .rounded(9)
-              .bg(alpha(t.surface, "65"))
-              .border_1()
-              .border_color(alpha(t.border, "65"))
-              .items_center()
-              .justify_between()
-              .gap(8)
-              .child(
-                h_flex()
-                  .min_w(0)
-                  .items_center()
-                  .gap(6)
-                  .child(uiIcon("circle-check", 12, t.dim))
-                  .child(div().truncate().text_size(11.5).text_color(t.dim).child(s.noGates))
-              )
-          : v_flex()
-              .p(10)
-              .rounded(10)
-              .bg(t.surface)
-              .border_1()
-              .border_color(alpha(t.border, "90"))
-              .gap(8)
-              .child(
-                h_flex()
-                  .items_center()
-                  .justify_between()
-                  .child(
+                  const stageDefs = (this.customStages || DEFAULT_STAGES).filter((st) => st.id !== "gate");
+                  const stageOrder = [...stageDefs.map((st) => st.id), "worker"];
+                  const stageTitles = new Map(stageDefs.map((st) => [st.id, typeof st.title === "string" ? st.title : (st.title?.[lang] || st.id)]));
+                  const grouped = new Map();
+                  for (const m of workerMeta) {
+                    if (!grouped.has(m.role)) grouped.set(m.role, []);
+                    grouped.get(m.role).push(m);
+                  }
+                  const orderedRoles = [
+                    ...stageOrder.filter((id) => grouped.has(id)),
+                    ...[...grouped.keys()].filter((id) => !stageOrder.includes(id)),
+                  ];
+
+                  const workingCount = workerMeta.filter((m) => m.isWorking).length;
+                  const hasBlockedAny = workerMeta.some((m) => m.isBlocked);
+                  const firstLive = workerMeta.find((m) => m.isWorking);
+                  const rootColor = hasBlockedAny && workingCount === 0 ? p.red : firstLive ? firstLive.col : p.green;
+                  const rootLayer = { id: "root", split: false, live: workingCount > 0 || hasBlockedAny, color: rootColor, items: [] };
+
+                  const dagLayers = [
+                    rootLayer,
+                    ...orderedRoles.map((roleId) => {
+                      const items = grouped.get(roleId);
+                      const live = items.some((m) => m.isLive);
+                      const blocked = items.some((m) => m.isBlocked);
+                      const stageCol = blocked && !items.some((m) => m.isWorking) ? p.red : live ? roleColor(roleId, t) : p.green;
+                      return { id: roleId, title: stageTitles.get(roleId) || roleId.toUpperCase(), split: items.length === 2, live, color: stageCol, items };
+                    }),
+                  ];
+
+                  const dagChildren = [];
+                  dagChildren.push(
                     h_flex()
+                      .id("dag-root")
+                      .relative()
+                      .overflow_hidden()
+                      .w_full()
+                      .px(11)
+                      .py(8)
+                      .rounded(12)
+                      .shadow_xs()
+                      .bg(t.surface)
+                      .border_1()
+                      .border_color(rootLayer.live ? alpha(rootColor, "55") : alpha(t.foreground, "14"))
                       .items_center()
-                      .gap(6)
-                      .child(uiIcon("circle-check", 13, failed > 0 ? pal(t).red : passed > 0 ? pal(t).green : t.dim))
-                      .child(div().text_size(11).font_semibold().text_color(t.dim).child(s.gatesTitle))
-                  )
-                  .child(div().text_size(12).font_semibold().text_color(failed > 0 ? pal(t).red : passed > 0 ? pal(t).green : t.dim).child(`${pct}%`))
-              )
-              .child(this.healthBar(passed, failed, this.gates.length, t))
-              .children(this.gates.map((g) => {
-                const p = pal(t);
-                const r = this.gateResults[g.id];
-                const ledCol = !r ? t.dim : r.running ? p.amber : r.code === 0 ? p.green : p.red;
-                const statusText = !r ? s.unverified : r.running ? s.running : r.code === 0 ? "EXIT 0" : `EXIT ${r.code}`;
-                const expanded = this.expandedGate === g.id;
-                return v_flex()
-                  .id(`gl-${g.id}`)
-                  .gap(5)
+                      .justify_between()
+                      .gap(8)
+                      .when(rootLayer.live, (r) => r.child(gradientLayer(90, alpha(rootColor, "1E"), alpha(t.surface, "00"))))
+                      .child(
+                        h_flex()
+                          .min_w(0)
+                          .items_center()
+                          .gap(8)
+                          .child(
+                            div()
+                              .size(22)
+                              .flex_none()
+                              .rounded(11)
+                              .bg(alpha(rootColor, "22"))
+                              .border_1()
+                              .border_color(alpha(rootColor, "85"))
+                              .flex()
+                              .items_center()
+                              .justify_center()
+                              .child(renderProgramIcon(lead?.program, lead?.app || "antigravity", 12, rootColor))
+                          )
+                          .child(div().truncate().text_size(13).font_semibold().text_color(t.foreground).child(lead?.program?.name || lead?.app || s.coordinatorRoot))
+                          .when(workingCount > 1, (r) => r.child(this.badge(s.parallelCount(workingCount), rootColor)))
+                      )
+                      .child(div().flex_none().text_size(11).text_color(t.dim).child(lead?.address || ""))
+                  );
+
+                  for (let i = 1; i < dagLayers.length; i++) {
+                    const prev = dagLayers[i - 1];
+                    const cur = dagLayers[i];
+                    dagChildren.push(this.renderDagConnector(`${prev.id}-${cur.id}`, prev, cur, t, effectsOn));
+                    if (cur.items.length === 1) {
+                      dagChildren.push(this.renderDagWorkerCard(cur.items[0], t, s, now, effectsOn, false));
+                    } else if (cur.items.length === 2) {
+                      dagChildren.push(
+                        h_flex()
+                          .id(`dag-pair-${cur.id}`)
+                          .w_full()
+                          .gap(8)
+                          .items_stretch()
+                          .child(this.renderDagWorkerCard(cur.items[0], t, s, now, effectsOn, true))
+                          .child(this.renderDagWorkerCard(cur.items[1], t, s, now, effectsOn, true))
+                      );
+                    } else {
+                      dagChildren.push(
+                        v_flex()
+                          .id(`dag-wave-${cur.id}`)
+                          .w_full()
+                          .p(8)
+                          .gap(6)
+                          .rounded(12)
+                          .bg(alpha(cur.color, "0A"))
+                          .border_1()
+                          .border_color(alpha(cur.color, cur.live ? "45" : "28"))
+                          .child(
+                            h_flex()
+                              .px(2)
+                              .items_center()
+                              .justify_between()
+                              .child(
+                                h_flex()
+                                  .items_center()
+                                  .gap(6)
+                                  .child(div().size(6).rounded(3).bg(cur.color))
+                                  .child(div().text_size(11).font_semibold().text_color(cur.color).child(`${cur.title} · ${cur.items.length} ${zh ? "并行" : "parallel"}`))
+                              )
+                          )
+                          .children(cur.items.map((m) => this.renderDagWorkerCard(m, t, s, now, effectsOn, false)))
+                      );
+                    }
+                  }
+                  return v_flex().w_full().children(dagChildren);
+                })())
+            )
+          )
+          // 3. Segmented Luminous LED Gate Telemetry Bento
+          .child(
+            this.gates.length === 0
+              ? h_flex()
+                  .px(11)
+                  .py(8)
+                  .rounded(10)
+                  .bg(alpha(t.surface, "75"))
+                  .border_1()
+                  .border_color(alpha(t.foreground, "10"))
+                  .items_center()
+                  .gap(7)
+                  .child(uiIcon("circle-check", 12, t.dim))
+                  .child(div().truncate().text_size(12).text_color(t.dim).child(s.noGates))
+              : v_flex()
+                  .relative()
+                  .overflow_hidden()
+                  .p(11)
+                  .rounded(12)
+                  .shadow_xs()
+                  .bg(t.surface)
+                  .border_1()
+                  .border_color(failed > 0 ? alpha(pal(t).red, "45") : passed > 0 && passed === this.gates.length ? alpha(pal(t).green, "45") : alpha(t.foreground, "14"))
+                  .gap(9)
+                  .when(passed > 0 || failed > 0, (el) => el.child(gradientLayer(150, alpha(failed > 0 ? pal(t).red : pal(t).green, "16"), alpha(t.surface, "00"))))
                   .child(
                     h_flex()
                       .items_center()
                       .justify_between()
-                      .gap(6)
-                      .child(
-                        h_flex()
-                          .id(`gt-${g.id}`)
-                          .flex_1()
-                          .min_w(0)
-                          .cursor_pointer()
-                          .items_center()
-                          .gap(7)
-                          .on_click((_e, cx) => { this.expandedGate = expanded ? null : g.id; cx.notify(); })
-                          .child(
-                            div()
-                              .size(6)
-                              .rounded(3)
-                              .flex_none()
-                              .bg(!r ? t.raised : ledCol)
-                              .border_1()
-                              .border_color(ledCol)
-                              .when(Boolean(r?.running) && effectsOn, (d) => d.loop("opacity", { from: 0.25, to: 1, period: 600 }))
-                          )
-                          .child(div().truncate().text_size(12).text_color(t.foreground).child(g.label))
-                      )
                       .child(
                         h_flex()
                           .items_center()
-                          .gap(4)
-                          .child(this.badge(statusText, ledCol))
-                          .child(this.ghostBtn(`rg-${g.id}`, s.run, t, (_e, cx) => this.runGate(g, cx)))
+                          .gap(6)
+                          .child(uiIcon("circle-check", 13, failed > 0 ? pal(t).red : passed > 0 ? pal(t).green : t.dim))
+                          .child(div().text_size(11).font_semibold().text_color(t.dim).child(s.gatesTitle))
                       )
+                      .child(div().text_size(12).font_semibold().text_color(failed > 0 ? pal(t).red : passed > 0 ? pal(t).green : t.dim).child(`${pct}%`))
                   )
-                  .when(expanded && Boolean(r?.output), (el) =>
-                    el.child(div().p(8).rounded(6).bg(t.background).border_1().border_color(t.border).text_size(11.5).text_color(t.foreground).child(r.output))
-                  );
-              }))
-      )
-      // 5. Collapsible Smart Risk Strip (true emerald when clean, amber/red when hit)
-      .child(
-        v_flex()
-          .gap(6)
-          .when(riskFiles.length === 0, (el) => {
-            const gCol = pal(t).green;
-            return el.child(
-              h_flex()
-                .px(10)
-                .py(7)
-                .gap(7)
-                .rounded(9)
-                .bg(alpha(gCol, "10"))
-                .border_1()
-                .border_color(alpha(gCol, "35"))
-                .items_center()
-                .child(uiIcon("check", 12, gCol))
-                .child(div().text_size(11.5).text_color(gCol).child(s.riskClean))
-            );
-          })
+                  .child(this.segmentedMeter(passed, failed, this.gates.length, t))
+                  .child(
+                    v_flex()
+                      .gap(2)
+                      .children(this.gates.map((g) => {
+                        const p = pal(t);
+                        const r = this.gateResults[g.id];
+                        const ledCol = !r ? t.dim : r.running ? p.amber : r.code === 0 ? p.green : p.red;
+                        const statusText = !r ? s.unverified : r.running ? s.running : r.code === 0 ? "EXIT 0" : `EXIT ${r.code}`;
+                        const expanded = this.expandedGate === g.id;
+                        return v_flex()
+                          .id(`gl-${g.id}`)
+                          .gap(4)
+                          .child(
+                            h_flex()
+                              .px(6)
+                              .py(5)
+                              .rounded(7)
+                              .hover((el) => el.bg(alpha(t.foreground, "08")))
+                              .items_center()
+                              .justify_between()
+                              .gap(6)
+                              .child(
+                                h_flex()
+                                  .id(`gt-${g.id}`)
+                                  .flex_1()
+                                  .min_w(0)
+                                  .cursor_pointer()
+                                  .items_center()
+                                  .gap(8)
+                                  .on_click((_e, cx) => { this.expandedGate = expanded ? null : g.id; cx.notify(); })
+                                  .child(
+                                    div()
+                                      .size(6)
+                                      .rounded(3)
+                                      .flex_none()
+                                      .bg(!r ? t.raised : ledCol)
+                                      .border_1()
+                                      .border_color(ledCol)
+                                      .when(Boolean(r?.running) && effectsOn, (d) => d.loop("opacity", { from: 0.25, to: 1, period: 600 }))
+                                  )
+                                  .child(div().truncate().text_size(12).text_color(t.foreground).child(g.label))
+                              )
+                              .child(
+                                h_flex()
+                                  .items_center()
+                                  .gap(4)
+                                  .child(this.badge(statusText, ledCol))
+                                  .child(this.ghostBtn(`rg-${g.id}`, s.run, t, (_e, cx) => this.runGate(g, cx)))
+                              )
+                          )
+                          .when(expanded && Boolean(r?.output), (el) =>
+                            el.child(div().p(8).rounded(7).bg(t.background).border_1().border_color(alpha(t.foreground, "12")).text_size(11).text_color(t.foreground).child(r.output))
+                          );
+                      }))
+                  )
+          )
+          // 4. Smart Risk Detail Drawer (only shown when risk/untracked hits exist; clean state already lives in top Hero Bento!)
           .when(riskFiles.length > 0, (el) => {
             const p = pal(t);
             const rCol = highRiskCount > 0 ? p.red : p.amber;
             return el.child(
               v_flex()
-                .px(10)
-                .py(7)
-                .rounded(9)
-                .bg(alpha(rCol, "10"))
+                .relative()
+                .overflow_hidden()
+                .px(11)
+                .py(8)
+                .rounded(12)
+                .bg(t.surface)
                 .border_1()
-                .border_color(alpha(rCol, "45"))
+                .border_color(alpha(rCol, "48"))
                 .gap(7)
+                .child(gradientLayer(135, alpha(rCol, "18"), alpha(t.surface, "00")))
                 .child(
                   h_flex()
                     .items_center()
@@ -2368,16 +2684,16 @@ export default class CaliperDeck extends View {
                     v_flex()
                       .pt(4)
                       .border_t(1)
-                      .border_color(alpha(t.border, "70"))
+                      .border_color(alpha(t.foreground, "12"))
                       .children(riskFiles.slice(0, 12).map((f, idx) =>
                         h_flex()
                           .id(`rf-${idx}`)
                           .py(4)
-                          .when(idx > 0, (row) => row.border_t(1).border_color(alpha(t.border, "50")))
+                          .when(idx > 0, (row) => row.border_t(1).border_color(alpha(t.foreground, "0B")))
                           .items_center()
                           .justify_between()
                           .gap(6)
-                          .child(div().truncate().text_size(11.5).text_color(t.foreground).child(f.path))
+                          .child(div().truncate().text_size(12).text_color(t.foreground).child(f.path))
                           .child(
                             h_flex()
                               .gap(4)
@@ -2414,7 +2730,7 @@ export default class CaliperDeck extends View {
             h_flex()
               .items_center()
               .justify_between()
-              .child(div().text_size(11.5).font_semibold().text_color(t.dim).child(s.handoffSummaryTitle))
+              .child(div().text_size(12).font_semibold().text_color(t.dim).child(s.handoffSummaryTitle))
               .child(
                 h_flex()
                   .px(7)
@@ -2466,7 +2782,7 @@ export default class CaliperDeck extends View {
       .child(
         v_flex()
           .gap(7)
-          .child(div().text_size(11.5).font_semibold().text_color(t.dim).child(s.recentBriefsTitle(this.recentBriefs.length)))
+          .child(div().text_size(12).font_semibold().text_color(t.dim).child(s.recentBriefsTitle(this.recentBriefs.length)))
           .when(this.recentBriefs.length === 0, (el) =>
             el.child(div().p(11).rounded(8).bg(t.surface).border_1().border_color(t.border).text_size(12).text_color(t.dim).child(s.noBriefs))
           )
@@ -2506,9 +2822,6 @@ export default class CaliperDeck extends View {
 
   renderFooter(t, cx, ws) {
     const s = I18N[_frameLang];
-    const { workers } = ws;
-    const doneCount = workers.filter((w) => this.isCleanableWorker(w)).length;
-
     if (this.tab === "handoff") {
       return h_flex()
         .w_full()
@@ -2517,21 +2830,12 @@ export default class CaliperDeck extends View {
         .gap(6)
         .bg(t.chrome)
         .border_t(1)
-        .border_color(t.border)
+        .border_color(alpha(t.foreground, "12"))
         .child(this.btn("ft-refresh", s.refresh, t, (_e, cx) => this.refreshHandoff(cx), false, false))
         .child(this.btn("ft-copy", s.copy, t, (_e, cx) => this.copyHandoff(cx), false, true, "file-text"))
         .child(this.btn("ft-open", s.openNewTab, t, (_e, cx) => this.openHandoffTab(cx), true, true, "terminal"));
     }
-    return h_flex()
-      .w_full()
-      .px(12)
-      .py(8)
-      .gap(6)
-      .bg(t.chrome)
-      .border_t(1)
-      .border_color(t.border)
-      .child(this.btn("ft-gates", this.runningGates ? s.running : s.runAll, t, (_e, cx) => this.runAllGates(cx), true, true, "circle-check"))
-      .child(this.btn("ft-clean", s.cleanDone(doneCount), t, (_e, cx) => this.cleanDoneWorkers(cx), false, true));
+    return this.renderCommandIsland(t, cx, ws);
   }
 
   render(cx) {
