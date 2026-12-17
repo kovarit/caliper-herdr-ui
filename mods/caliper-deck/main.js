@@ -91,6 +91,7 @@ const I18N = {
     parkAll: "收起分屏",
     idleWorkers: "当前无活跃子窗 · 可在上方直接派单",
     stuckWarn: "疑似卡在 idle (turn 0)，建议窥屏",
+    nudge: "补回车",
     peek: "窥屏",
     split: "分屏",
     brief: "简报",
@@ -163,6 +164,7 @@ const I18N = {
     parkAll: "Park Splits",
     idleWorkers: "No active workers · dispatch from above",
     stuckWarn: "Possible [STUCK] at idle (turn 0) - peek",
+    nudge: "Enter",
     peek: "Peek",
     split: "Split",
     brief: "Brief",
@@ -738,31 +740,81 @@ export default class CaliperDeck extends View {
       notify({ title: "Caliper", body: s.dispatchEmptyHint, level: "info" });
       return;
     }
-    const { cwd } = activeContext();
+    const { cwd, on } = activeContext();
     if (!cwd || this.dispatching) return;
     this.dispatching = true;
     cx.notify();
 
+    const parseJsonLine = (txt) => {
+      const line = (txt || "").split(/\r?\n/).filter((l) => l.trim().startsWith("{")).pop();
+      try { return line ? JSON.parse(line) : null; } catch { return null; }
+    };
+    const isIdleZero = (obj) => Boolean(obj && (obj.turn ?? 0) === 0 && obj.status?.state === "idle");
+
     cx.spawn(async (cx) => {
       try {
         const shortName = `${roleSpec.id}-${String(Date.now()).slice(-4)}`;
-        const res = await hc(["run", "--bg", "--name", shortName, "--cwd", cwd, roleSpec.tpl, prompt]);
-        if (res.code === 0) {
-          const line = (res.stdout || "").split(/\r?\n/).filter((l) => l.trim().startsWith("{")).pop();
-          let addr = shortName;
-          try { addr = JSON.parse(line || "{}").address || shortName; } catch {}
-          await hc(["label", addr, `caliper.role=${roleSpec.id}`, `caliper.tier=${roleSpec.tier}`]);
-          this.dispatchText = "";
-          try { this.dispatchInput.set_value(""); } catch {}
-          notify({
-            title: s.dispatchedTitle,
-            body: `${shortName} (${roleSpec.tpl})`,
-            level: "success",
-            action: { name: "terminal.peek", args: { terminal: addr } },
-          });
-        } else {
-          notify({ title: "Spawn failed", body: (res.stderr || res.stdout || "").slice(0, 140), level: "error" });
+        let effectivePrompt = prompt;
+        let spilledBrief = "";
+
+        // Spill long / multi-line prompts to <git-dir>/caliper-briefs so ConPTY never swallows Enter
+        if (!on && (/[\r\n]/.test(prompt) || prompt.length > 300)) {
+          try {
+            const gitDir = await this.resolveGitDir(cwd, null);
+            const sep = cwd.includes("\\") ? "\\" : "/";
+            const bDir = gitDir ? `${gitDir}${sep}caliper-briefs` : `${cwd}${sep}.caliper`;
+            const plat = window()?.platform;
+            if (plat === "windows") await exec("powershell.exe", ["-NoProfile", "-Command", `New-Item -ItemType Directory -Path '${bDir}' -Force | Out-Null`], { cwd });
+            else await exec("mkdir", ["-p", bDir], { cwd });
+            const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+            spilledBrief = `${bDir}${sep}brief-${shortName}-${stamp}.md`;
+            await writeTextFile(spilledBrief, prompt, null);
+            effectivePrompt = `Read and strictly follow the full task brief at: ${spilledBrief}`;
+          } catch {}
         }
+
+        const res = await hc(["run", "--bg", "--name", shortName, "--cwd", cwd, roleSpec.tpl, effectivePrompt]);
+        if (res.code !== 0) {
+          notify({ title: "Spawn failed", body: (res.stderr || res.stdout || "").slice(0, 140), level: "error" });
+          return;
+        }
+
+        const info = parseJsonLine(res.stdout);
+        const addr = info?.address || shortName;
+        const labelArgs = ["label", addr, `caliper.role=${roleSpec.id}`, `caliper.tier=${roleSpec.tier}`];
+        if (spilledBrief) labelArgs.push(`caliper.brief=${spilledBrief}`);
+        await hc(labelArgs);
+
+        this.dispatchText = "";
+        try { this.dispatchInput.set_value(""); } catch {}
+        this.publishSharedState();
+        cx.notify();
+
+        // Codex TUI on Windows ConPTY can swallow the trailing Enter after template paste:
+        // always verify after settle and nudge up to 3 times while state==idle & turn==0.
+        const isCodex = /^codex/i.test(roleSpec.tpl);
+        let started = !(info?.first_message?.started === false || isIdleZero(info));
+        if (isCodex) {
+          started = false;
+          for (const delay of [700, 1100, 1500]) {
+            await cx.sleep(delay);
+            const cur = parseJsonLine((await hc(["get", addr])).stdout);
+            if (cur && !isIdleZero(cur) && cur.status?.state) { started = true; break; }
+            if (cur?.status?.state === "idle") {
+              await hc(["keys", addr, "enter"]);
+              await cx.sleep(1200);
+              const after = parseJsonLine((await hc(["get", addr])).stdout);
+              if (after && !isIdleZero(after)) { started = true; break; }
+            }
+          }
+        }
+
+        notify({
+          title: started ? s.dispatchedTitle : `Caliper [STUCK]: ${shortName}`,
+          body: started ? `${shortName} (${roleSpec.tpl})` : `${shortName} remained idle (turn 0) - click to peek`,
+          level: started ? "success" : "warning",
+          action: { name: "terminal.peek", args: { terminal: addr } },
+        });
       } catch (err) {
         notify({ title: "Spawn error", body: String(err), level: "error" });
       } finally {
@@ -1614,6 +1666,7 @@ export default class CaliperDeck extends View {
                                     .child(this.miniBtn(`sp-${w.address}`, s.split, t, () => run("terminal.keep", { terminal: w.address, place: "right" }), "pin"))
                                     .when(Boolean(brief), (r) => r.child(this.miniBtn(`br-${w.address}`, s.brief, t, () => this.openBriefPreview(brief), "file-text")))
                                     .when(isWorking, (r) => r.child(this.miniBtn(`st-${w.address}`, s.stop, t, () => hc(["interrupt", w.address]), "x")))
+                                    .when(stuckIdle, (r) => r.child(this.miniBtn(`nd-${w.address}`, s.nudge, t, () => hc(["keys", w.address, "enter"]))))
                                     .when(w.status === "done" || w.status === "idle", (r) => r.child(this.miniBtn(`cl-${w.address}`, s.clean, t, (_e, cx) => this.cleanWorker(w.address, cx), "check")))
                                 )
                             )
