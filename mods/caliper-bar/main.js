@@ -84,7 +84,7 @@ export default class CaliperBar extends View {
     const live = terminals().filter((tm) => tm.state === "live");
     const workers = live.filter((tm) =>
       !paneTerms.has(tm.address) &&
-      (tm.labels?.["caliper.role"] || tm.labels?.role || (tm.template && /^(codex|claude|grok|agy)-/.test(tm.template)))
+      ((tm.parent && paneTerms.has(tm.parent)) || (tm.labels?.["caliper.lead"] && paneTerms.has(tm.labels["caliper.lead"])))
     );
     if (workers.length > 0) {
       workers.slice(0, 3).forEach((w, idx) => {

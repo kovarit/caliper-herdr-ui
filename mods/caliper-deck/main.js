@@ -83,9 +83,14 @@ const I18N = {
     initPipeBtn: "生成 pipeline.json",
     whitelist: "白名单",
     dispatchTitle: "快捷派单",
-    dispatchPlaceholder: "输入任务简述，点下方角色直接派发...",
+    modeLead: "→ 主控",
+    modeDirect: "旁路",
+    dispatchPlaceholderLead: "给主控下达 Caliper 任务，点下方角色路由...",
+    dispatchPlaceholderDirect: "主控忙时旁路快查（自动回传主控）...",
     dispatchEmptyHint: "请先输入任务简述再派发",
-    dispatchedTitle: "已派发子窗",
+    noLeadHint: "当前标签页未检测到主控 Agent，请先启动主控或切到「旁路」模式",
+    routedToLead: "已交主控编排",
+    dispatchedTitle: "已旁路派发（含回传）",
     workersTitle: (n) => `活跃子窗 (${n})`,
     tileGrid: "平铺网格",
     parkAll: "收起分屏",
@@ -156,9 +161,14 @@ const I18N = {
     initPipeBtn: "Init pipeline.json",
     whitelist: "Whitelist",
     dispatchTitle: "QUICK DISPATCH",
-    dispatchPlaceholder: "Describe a task and click a role to spawn...",
+    modeLead: "-> Lead",
+    modeDirect: "Bypass",
+    dispatchPlaceholderLead: "Route Caliper task to coordinator...",
+    dispatchPlaceholderDirect: "Bypass spawn (auto-callbacks lead)...",
     dispatchEmptyHint: "Enter a task prompt first",
-    dispatchedTitle: "Worker Spawned",
+    noLeadHint: "No live coordinator agent in this tab; start one or switch to Bypass",
+    routedToLead: "Routed to Coordinator",
+    dispatchedTitle: "Bypass Spawned (with callback)",
     workersTitle: (n) => `LIVE WORKERS (${n})`,
     tileGrid: "Tile Grid",
     parkAll: "Park Splits",
@@ -324,14 +334,18 @@ function parseAgentsMd(text) {
     }
 
     if (section === "gates" && line.startsWith("-")) {
-      const m = line.match(/^-\s*([^:：`]+?)\s*[:：]\s*`([^`]+)`/);
+      const m = line.match(/^-\s*([^:：`]+?)\s*[:：]\s*`([^`]+)`(.*)$/);
       if (m) {
         const label = m[1].replace(/\*\*/g, "").trim();
         const cmd = m[2].trim();
+        const trailing = m[3] || "";
+        // Skip multi-backtick prose descriptions (e.g. `powershell.exe -NoProfile` `Parser::ParseFile` on ...)
+        // so we never execute a truncated command and falsely report EXIT 0.
         if (
           label &&
           cmd &&
           !NON_CMD_LABELS.test(label) &&
+          !trailing.includes("`") &&
           !cmd.includes("Parser::ParseFile") &&
           !/^<[^>]+>$/.test(cmd)
         ) {
@@ -366,6 +380,43 @@ function normalizeCustomStages(raw) {
   return out.length > 0 ? out : null;
 }
 
+const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function utf8ToBase64(str) {
+  const bytes = [];
+  for (let i = 0; i < str.length; i++) {
+    let cp = str.codePointAt(i);
+    if (cp > 0xffff) i++;
+    if (cp < 0x80) bytes.push(cp);
+    else if (cp < 0x800) bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    else if (cp < 0x10000) bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    else bytes.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+  }
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    out += B64_CHARS[a >> 2] + B64_CHARS[((a & 3) << 4) | (b >> 4)];
+    out += i + 1 < bytes.length ? B64_CHARS[((b & 15) << 2) | (c >> 6)] : "=";
+    out += i + 2 < bytes.length ? B64_CHARS[c & 63] : "=";
+  }
+  return out;
+}
+
+function psPathPreamble(pathStr) {
+  return `$p=[System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${utf8ToBase64(pathStr)}')); `;
+}
+
+async function ensureDir(dirPath, cwd) {
+  const plat = window()?.platform;
+  if (plat === "windows") {
+    await exec("powershell.exe", ["-NoProfile", "-Command", `${psPathPreamble(dirPath)}[System.IO.Directory]::CreateDirectory($p) | Out-Null`], { cwd });
+  } else {
+    await exec("mkdir", ["-p", "--", dirPath], { cwd });
+  }
+}
+
 function splitCommand(cmdStr) {
   const parts = [];
   let cur = "";
@@ -391,7 +442,8 @@ export default class CaliperDeck extends View {
   init(_props, cx) {
     this.tab = "cockpit";
     this.handle = cx.focus_handle();
-    this.dispatchInput = InputState.new({ placeholder: I18N[currentLang()].dispatchPlaceholder });
+    this.dispatchMode = "lead"; // "lead" (default: route via coordinator) | "direct" (bypass + callback)
+    this.dispatchInput = InputState.new({ placeholder: I18N[currentLang()].dispatchPlaceholderLead });
     this.dispatchText = "";
     this.typing = false;
     this.dispatching = false;
@@ -403,7 +455,11 @@ export default class CaliperDeck extends View {
     this.dispatchInput.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     this.dispatchInput.on("submit", (_e, cx) => this.quickSpawn(LAUNCH_ROLES[0], cx));
 
-    this.lastCwd = "";
+    this.contextKey = "";
+    this.repoGen = 0;
+    this.gateGen = 0;
+    this.gateRunSeq = 0;
+    this.repoRoot = "";
     this.gitFiles = [];
     this.gitBranch = "";
     this.gitHead = "";
@@ -460,8 +516,9 @@ export default class CaliperDeck extends View {
     cx.timer.every(3500, (cx) => {
       if (window()?.visible === false) return;
       this.checkAlerts();
-      const { cwd } = activeContext();
-      if (cwd && cwd !== this.lastCwd) {
+      const { cwd, on } = activeContext();
+      const nextKey = JSON.stringify([on ?? null, cwd]);
+      if (cwd && nextKey !== this.contextKey) {
         this.syncRepo(cx, true);
       } else {
         this.publishSharedState();
@@ -471,33 +528,42 @@ export default class CaliperDeck extends View {
   }
 
   async close() {
-    this.watch?.cancel?.();
-    this.watch = null;
+    this.stopWatch();
     try { this.dispatchInput?.release?.(); } catch {}
   }
 
-  startWatch(cwd, on, cx) {
-    if (on || !cwd || this.watch?.cwd === cwd) return;
+  stopWatch() {
     this.watch?.pending?.cancel?.();
-    const state = { cwd, pending: null };
+    this.watch = null;
+  }
+
+  startWatch(cwd, on, gen, cx) {
+    if (on || !cwd) {
+      this.stopWatch();
+      return;
+    }
+    if (this.watch?.gen === gen) return;
+    this.stopWatch();
+    const state = { gen, cwd, pending: null };
     this.watch = state;
     cx.spawn(async (cx) => {
       while (this.watch === state) {
         const pending = watchFolder(cwd);
         state.pending = pending;
         const changed = await pending;
-        if (this.watch !== state || !changed?.length) break;
+        if (this.watch !== state || this.repoGen !== gen || !changed?.length) break;
         if (window()?.visible !== false) {
           const normChanged = changed.map((p) => String(p).replace(/\\/g, "/").toLowerCase());
           const normRoot = cwd.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
           const rootBatch = normChanged.some((p) => p.replace(/\/+$/, "") === normRoot);
           const touchedAgents = rootBatch || normChanged.some((p) => p.endsWith("/agents.md"));
           const touchedPipe = rootBatch || normChanged.some((p) => p.endsWith("/.caliper/pipeline.json") || p.endsWith("/.caliper"));
-          await this.refreshGit(cwd, null);
-          if (touchedAgents) await this.refreshAgentsMd(cwd, null);
-          if (touchedPipe) await this.refreshCustomPipeline(cwd, null);
-          await this.refreshRunContract(cwd, null);
-          await this.refreshBriefs(cwd, null);
+          await this.refreshGit(cwd, null, gen);
+          if (touchedAgents) await this.refreshAgentsMd(cwd, null, gen);
+          if (touchedPipe) await this.refreshCustomPipeline(cwd, null, gen);
+          await this.refreshRunContract(cwd, null, gen);
+          await this.refreshBriefs(cwd, null, gen);
+          if (this.repoGen !== gen) break;
           this.publishSharedState();
           cx.notify();
         }
@@ -508,9 +574,13 @@ export default class CaliperDeck extends View {
   syncRepo(cx, forceMeta) {
     const { cwd, on } = activeContext();
     if (!cwd) return;
-    const changedRepo = cwd !== this.lastCwd;
-    this.lastCwd = cwd;
+    const runKey = JSON.stringify([on ?? null, cwd]);
+    const changedRepo = runKey !== this.contextKey;
+    this.contextKey = runKey;
     if (changedRepo) {
+      this.repoGen++;
+      this.gateGen++;
+      this.repoRoot = "";
       this.gitFiles = [];
       this.gitBranch = "";
       this.gitHead = "";
@@ -521,18 +591,22 @@ export default class CaliperDeck extends View {
       this.customStages = null;
       this.runContract = null;
       this.gateResults = {};
+      this.runningGates = false;
       this.expandedGate = null;
       this.recentBriefs = [];
-      this.startWatch(cwd, on, cx);
+      this.startWatch(cwd, on, this.repoGen, cx);
     }
+    const gen = this.repoGen;
     cx.spawn(async (cx) => {
-      await this.refreshGit(cwd, on);
+      await this.refreshGit(cwd, on, gen);
+      if (this.repoGen !== gen) return;
       if (forceMeta || changedRepo) {
-        await this.refreshAgentsMd(cwd, on);
-        await this.refreshCustomPipeline(cwd, on);
-        await this.refreshRunContract(cwd, on);
-        await this.refreshBriefs(cwd, on);
+        await this.refreshAgentsMd(cwd, on, gen);
+        await this.refreshCustomPipeline(cwd, on, gen);
+        await this.refreshRunContract(cwd, on, gen);
+        await this.refreshBriefs(cwd, on, gen);
       }
+      if (this.repoGen !== gen) return;
       this.publishSharedState();
       cx.notify();
     });
@@ -550,21 +624,24 @@ export default class CaliperDeck extends View {
     }
   }
 
-  async refreshGit(cwd, on) {
+  async refreshGit(cwd, on, gen) {
     try {
-      const [st, br, hd, diff] = await Promise.all([
-        exec("git", [...GIT_READ, "status", "--porcelain=v1", "--untracked-files=all"], { cwd, on }),
+      const [st, br, hd, diff, top] = await Promise.all([
+        exec("git", [...GIT_READ, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd, on }),
         exec("git", [...GIT_READ, "rev-parse", "--abbrev-ref", "HEAD"], { cwd, on }),
         exec("git", [...GIT_READ, "rev-parse", "--short", "HEAD"], { cwd, on }),
         exec("git", [...GIT_READ, "diff", "--shortstat"], { cwd, on }),
+        exec("git", [...GIT_READ, "rev-parse", "--show-toplevel"], { cwd, on }),
       ]);
+      if (this.repoGen !== gen) return;
+      this.repoRoot = top.code === 0 ? top.stdout.trim() : cwd;
       if (st.code === 0) {
         this.gitFiles = st.stdout
-          .split(/\r?\n/)
+          .split("\0")
           .filter((l) => l.length >= 4)
           .map((l) => ({
             xy: l.slice(0, 2),
-            path: l.slice(3).trim().replace(/^"(.*)"$/, "$1"),
+            path: l.slice(3),
             untracked: l.startsWith("??"),
           }));
       } else {
@@ -574,80 +651,116 @@ export default class CaliperDeck extends View {
       this.gitHead = hd.code === 0 ? hd.stdout.trim() : "";
       this.gitDiffStat = diff.code === 0 ? diff.stdout.trim() : "";
     } catch {
-      this.gitFiles = [];
+      if (this.repoGen === gen) this.gitFiles = [];
     }
   }
 
-  async refreshAgentsMd(cwd, on) {
+  async refreshAgentsMd(cwd, on, gen) {
     try {
-      const sep = cwd.includes("\\") ? "\\" : "/";
-      const text = await readTextFile(`${cwd}${sep}AGENTS.md`, { on });
+      const base = this.repoRoot || cwd;
+      const sep = base.includes("\\") ? "\\" : "/";
+      const text = await readTextFile(`${base}${sep}AGENTS.md`, { on });
+      if (this.repoGen !== gen) return;
       this.hasAgentsMd = text !== null;
       const parsed = parseAgentsMd(text);
+      const prevSig = JSON.stringify(this.gates.map((g) => [g.label, g.cmd]));
+      const nextSig = JSON.stringify(parsed.gates.map((g) => [g.label, g.cmd]));
       this.gates = parsed.gates;
       this.highRiskPaths = parsed.highRisk;
+      if (prevSig !== nextSig) {
+        this.gateGen++;
+        this.gateResults = {};
+        this.runningGates = false;
+        this.expandedGate = null;
+      }
     } catch {
-      this.hasAgentsMd = false;
-      this.gates = [];
-      this.highRiskPaths = [];
+      if (this.repoGen === gen) {
+        this.hasAgentsMd = false;
+        this.gates = [];
+        this.highRiskPaths = [];
+        this.gateGen++;
+        this.gateResults = {};
+        this.runningGates = false;
+      }
     }
   }
 
-  async refreshCustomPipeline(cwd, on) {
+  async refreshCustomPipeline(cwd, on, gen) {
     try {
-      const sep = cwd.includes("\\") ? "\\" : "/";
-      const text = await readTextFile(`${cwd}${sep}.caliper${sep}pipeline.json`, { on });
+      const base = this.repoRoot || cwd;
+      const sep = base.includes("\\") ? "\\" : "/";
+      const text = await readTextFile(`${base}${sep}.caliper${sep}pipeline.json`, { on });
+      if (this.repoGen !== gen) return;
       if (!text) { this.customStages = null; return; }
       const parsed = JSON.parse(text);
       this.customStages = normalizeCustomStages(Array.isArray(parsed) ? parsed : parsed?.stages);
     } catch {
-      this.customStages = null;
+      if (this.repoGen === gen) this.customStages = null;
     }
   }
 
-  async refreshRunContract(cwd, on) {
+  async refreshRunContract(cwd, on, gen) {
     try {
       const gitDir = await this.resolveGitDir(cwd, on);
+      if (this.repoGen !== gen) return;
       if (!gitDir) { this.runContract = null; return; }
       const sep = cwd.includes("\\") ? "\\" : "/";
       const text = await readTextFile(`${gitDir}${sep}caliper-run.json`, { on });
+      if (this.repoGen !== gen) return;
       if (!text) { this.runContract = null; return; }
       const parsed = JSON.parse(text);
       this.runContract = parsed && typeof parsed === "object" ? parsed : null;
     } catch {
-      this.runContract = null;
+      if (this.repoGen === gen) this.runContract = null;
     }
   }
 
-  async refreshBriefs(cwd, on) {
+  async refreshBriefs(cwd, on, gen) {
     try {
       const gitDir = await this.resolveGitDir(cwd, on);
+      if (this.repoGen !== gen) return;
       if (!gitDir) { this.recentBriefs = []; return; }
       const sep = cwd.includes("\\") ? "\\" : "/";
       const briefDir = `${gitDir}${sep}caliper-briefs`;
       const plat = window()?.platform;
-      const res = plat === "windows"
-        ? await exec("powershell.exe", ["-NoProfile", "-Command", `if (Test-Path '${briefDir}') { Get-ChildItem -Path '${briefDir}' -Filter '*.md' -File | Sort-Object LastWriteTime -Descending | Select-Object -First 6 -ExpandProperty FullName }`], { cwd, on })
-        : await exec("sh", ["-c", `ls -t "${briefDir}"/*.md 2>/dev/null | head -n 6`], { cwd, on });
+      const res = plat === "windows" && !on
+        ? await exec("powershell.exe", ["-NoProfile", "-Command", `${psPathPreamble(briefDir)}if (Test-Path -LiteralPath $p) { Get-ChildItem -LiteralPath $p -Filter '*.md' -File | Sort-Object LastWriteTime -Descending | Select-Object -First 6 -ExpandProperty FullName }`], { cwd, on })
+        : await exec("sh", ["-c", 'ls -t -- "$1"/*.md 2>/dev/null | head -n 6', "_", briefDir], { cwd, on });
+      if (this.repoGen !== gen) return;
       this.recentBriefs = res.code === 0 ? res.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
     } catch {
-      this.recentBriefs = [];
+      if (this.repoGen === gen) this.recentBriefs = [];
     }
   }
 
   getWorkspaceTerminals() {
     const all = terminals().filter((t) => t.state === "live");
+    const byAddr = new Map(all.map((t) => [t.address, t]));
     const { space, focused: f } = activeContext();
     const spacePanes = panes().filter((p) => !space || space.tabs.some((tb) => tb.id === p.tab));
     const spaceTermIds = new Set(spacePanes.map((p) => p.terminal).filter(Boolean));
-    const leadId = f?.terminal || spacePanes.find((p) => p.program?.agent)?.terminal || null;
-    const lead = all.find((t) => t.address === leadId) || null;
 
+    const isSubWorker = (tm) => Boolean(tm && (tm.parent || tm.labels?.["caliper.role"] || tm.labels?.["caliper.lead"]));
+    let lead = null;
+    if (f?.terminal && byAddr.has(f.terminal)) {
+      let cand = byAddr.get(f.terminal);
+      if (isSubWorker(cand)) {
+        const up = cand.parent || cand.labels?.["caliper.lead"];
+        if (up && byAddr.has(up)) cand = byAddr.get(up);
+      }
+      if (cand && !isSubWorker(cand) && cand.program?.agent) lead = cand;
+    }
+    if (!lead) {
+      const leadPane = spacePanes.find((p) => p.terminal && p.program?.agent && !isSubWorker(byAddr.get(p.terminal)));
+      if (leadPane?.terminal) lead = byAddr.get(leadPane.terminal) || null;
+    }
+    const leadId = lead?.address || null;
+
+    // Scope workers strictly to this space (children of space panes or tagged with this space's lead)
     const workers = all.filter((t) => {
       if (t.address === leadId) return false;
       if (t.parent && spaceTermIds.has(t.parent)) return true;
-      if (t.labels?.["caliper.role"] || t.labels?.role) return true;
-      if (t.template && /^(codex|claude|grok|agy)-/.test(t.template)) return true;
+      if (t.labels?.["caliper.lead"] && spaceTermIds.has(t.labels["caliper.lead"])) return true;
       return false;
     });
 
@@ -670,10 +783,14 @@ export default class CaliperDeck extends View {
 
     return defs.map((st, idx) => {
       if (st.id === "gate") {
-        const res = Object.values(this.gateResults);
-        const fail = res.some((r) => !r.running && r.code !== 0);
-        const pass = res.length > 0 && res.every((r) => !r.running && r.code === 0);
-        const state = this.runningGates ? "working" : fail ? "blocked" : pass ? "done" : "idle";
+        const currentResults = this.gates.map((g) => this.gateResults[g.id]).filter(Boolean);
+        const fail = currentResults.some((r) => !r.running && r.code !== 0);
+        const allPass = this.gates.length > 0 && this.gates.every((g) => {
+          const r = this.gateResults[g.id];
+          return r && !r.running && r.code === 0;
+        });
+        const anyRun = this.runningGates || currentResults.some((r) => r.running);
+        const state = anyRun ? "working" : fail ? "blocked" : allPass ? "done" : "idle";
         return { ...st, state, count: this.gates.length };
       }
       const list = workers.filter((w) => inferRole(w) === st.id);
@@ -698,7 +815,7 @@ export default class CaliperDeck extends View {
       if (r.running) return "run";
       return r.code === 0 ? "pass" : "fail";
     });
-    const results = Object.values(this.gateResults);
+    const results = this.gates.map((g) => this.gateResults[g.id]).filter(Boolean);
     setShared("caliper.summary", {
       stages,
       custom: Boolean(this.customStages),
@@ -734,14 +851,55 @@ export default class CaliperDeck extends View {
   }
 
   quickSpawn(roleSpec, cx) {
-    const s = I18N[currentLang()];
+    const lang = currentLang();
+    const zh = lang === "zh";
+    const s = I18N[lang];
     const prompt = (this.dispatchText || "").trim();
     if (!prompt) {
       notify({ title: "Caliper", body: s.dispatchEmptyHint, level: "info" });
       return;
     }
     const { cwd, on } = activeContext();
+    const { lead } = this.getWorkspaceTerminals();
     if (!cwd || this.dispatching) return;
+
+    // Mode 1 (Default): Route structured Caliper directive into the active Coordinator conversation
+    // Preserves full context, parent-child tree, whitelist contract, clean-room review & gates.
+    if (this.dispatchMode === "lead") {
+      if (!lead || lead.program?.shell) {
+        notify({ title: "Caliper", body: s.noLeadHint, level: "warning" });
+        return;
+      }
+      const DIRECTIVES = {
+        search: zh ? `按 caliper 流程，用 codex-search 只读调研并回报：${prompt}` : `Using caliper, run read-only codex-search and report: ${prompt}`,
+        arch:   zh ? `按 caliper 流程，用 codex-arch 对该方案做 3 问挑刺（先不改代码）：${prompt}` : `Using caliper, run codex-arch 3-question critique (no edits): ${prompt}`,
+        impl:   zh ? `按 caliper 多模型流程（先定契约与白名单，再派 codex-impl 施工并走净室审查与门禁）：${prompt}` : `Using caliper workflow (freeze contract & whitelist, spawn codex-impl, clean-room review & gates): ${prompt}`,
+        review: zh ? `按 caliper 净室审查流程（先核对 git status 与新文件 git add -N，再派审查窗仅报 P0/P1）：${prompt}` : `Using caliper clean-room review (check git status / git add -N, report P0/P1 only): ${prompt}`,
+      };
+      const directive = DIRECTIVES[roleSpec.id] || prompt;
+      this.dispatching = true;
+      cx.notify();
+      cx.spawn(async (cx) => {
+        try {
+          const res = await hc(["send", lead.address, directive]);
+          if (res.code === 0) {
+            this.dispatchText = "";
+            try { this.dispatchInput.set_value(""); } catch {}
+            notify({ title: s.routedToLead, body: `${lead.program?.name || lead.address} · ${zh ? roleSpec.zh : roleSpec.en}`, level: "success" });
+          } else {
+            notify({ title: "hc send failed", body: (res.stderr || res.stdout || "").slice(0, 140), level: "error" });
+          }
+        } catch (err) {
+          notify({ title: "Dispatch error", body: String(err), level: "error" });
+        } finally {
+          this.dispatching = false;
+          cx.notify();
+        }
+      });
+      return;
+    }
+
+    // Mode 2 (Bypass): Independent quick spawn with automatic callback to current coordinator
     this.dispatching = true;
     cx.notify();
 
@@ -750,30 +908,34 @@ export default class CaliperDeck extends View {
       try { return line ? JSON.parse(line) : null; } catch { return null; }
     };
     const isIdleZero = (obj) => Boolean(obj && (obj.turn ?? 0) === 0 && obj.status?.state === "idle");
+    const leadAddr = lead && !lead.program?.shell ? lead.address : null;
 
     cx.spawn(async (cx) => {
       try {
         const shortName = `${roleSpec.id}-${String(Date.now()).slice(-4)}`;
-        let effectivePrompt = prompt;
+        const fullPrompt = leadAddr
+          ? `${prompt}\n\nWhen finished, report concise findings back to coordinator ${leadAddr} using: hc send ${leadAddr} "<summary>"`
+          : prompt;
+        let effectivePrompt = fullPrompt;
         let spilledBrief = "";
 
-        // Spill long / multi-line prompts to <git-dir>/caliper-briefs so ConPTY never swallows Enter
-        if (!on && (/[\r\n]/.test(prompt) || prompt.length > 300)) {
+        if (!on && (/[\r\n]/.test(fullPrompt) || fullPrompt.length > 300)) {
           try {
             const gitDir = await this.resolveGitDir(cwd, null);
             const sep = cwd.includes("\\") ? "\\" : "/";
             const bDir = gitDir ? `${gitDir}${sep}caliper-briefs` : `${cwd}${sep}.caliper`;
-            const plat = window()?.platform;
-            if (plat === "windows") await exec("powershell.exe", ["-NoProfile", "-Command", `New-Item -ItemType Directory -Path '${bDir}' -Force | Out-Null`], { cwd });
-            else await exec("mkdir", ["-p", bDir], { cwd });
+            await ensureDir(bDir, cwd);
             const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
             spilledBrief = `${bDir}${sep}brief-${shortName}-${stamp}.md`;
-            await writeTextFile(spilledBrief, prompt, null);
+            await writeTextFile(spilledBrief, fullPrompt, null);
             effectivePrompt = `Read and strictly follow the full task brief at: ${spilledBrief}`;
           } catch {}
         }
 
-        const res = await hc(["run", "--bg", "--name", shortName, "--cwd", cwd, roleSpec.tpl, effectivePrompt]);
+        const runArgs = ["run", "--bg", "--name", shortName, "--cwd", cwd];
+        if (on) runArgs.push("--on", on);
+        runArgs.push(roleSpec.tpl, effectivePrompt);
+        const res = await hc(runArgs);
         if (res.code !== 0) {
           notify({ title: "Spawn failed", body: (res.stderr || res.stdout || "").slice(0, 140), level: "error" });
           return;
@@ -782,6 +944,7 @@ export default class CaliperDeck extends View {
         const info = parseJsonLine(res.stdout);
         const addr = info?.address || shortName;
         const labelArgs = ["label", addr, `caliper.role=${roleSpec.id}`, `caliper.tier=${roleSpec.tier}`];
+        if (leadAddr) labelArgs.push(`caliper.lead=${leadAddr}`);
         if (spilledBrief) labelArgs.push(`caliper.brief=${spilledBrief}`);
         await hc(labelArgs);
 
@@ -790,8 +953,6 @@ export default class CaliperDeck extends View {
         this.publishSharedState();
         cx.notify();
 
-        // Codex TUI on Windows ConPTY can swallow the trailing Enter after template paste:
-        // always verify after settle and nudge up to 3 times while state==idle & turn==0.
         const isCodex = /^codex/i.test(roleSpec.tpl);
         let started = !(info?.first_message?.started === false || isIdleZero(info));
         if (isCodex) {
@@ -828,8 +989,10 @@ export default class CaliperDeck extends View {
   initCustomPipelineFile(cx) {
     const { cwd, on } = activeContext();
     if (!cwd || on) return;
-    const sep = cwd.includes("\\") ? "\\" : "/";
-    const dir = `${cwd}${sep}.caliper`;
+    const gen = this.repoGen;
+    const base = this.repoRoot || cwd;
+    const sep = base.includes("\\") ? "\\" : "/";
+    const dir = `${base}${sep}.caliper`;
     const filePath = `${dir}${sep}pipeline.json`;
     const sample = JSON.stringify({
       stages: [
@@ -842,14 +1005,13 @@ export default class CaliperDeck extends View {
 
     cx.spawn(async (cx) => {
       try {
-        const plat = window()?.platform;
-        if (plat === "windows") await exec("powershell.exe", ["-NoProfile", "-Command", `New-Item -ItemType Directory -Path '${dir}' -Force | Out-Null`], { cwd });
-        else await exec("mkdir", ["-p", dir], { cwd });
+        await ensureDir(dir, base);
         await writeTextFile(filePath, sample, null);
-        await this.refreshCustomPipeline(cwd, null);
+        await this.refreshCustomPipeline(cwd, null, gen);
+        if (this.repoGen !== gen) return;
         this.publishSharedState();
         notify({ title: "Caliper", body: I18N[currentLang()].pipeCreated, level: "success" });
-        openOverlay({ kind: "window", mod: "caliper-links", props: { path: filePath, line: 1, cwd, machine: null }, key: "caliper-preview", width: 640, height: 460 });
+        openOverlay({ kind: "window", mod: "caliper-links", props: { path: filePath, line: 1, cwd: base, machine: null }, key: "caliper-preview", width: 640, height: 460 });
       } catch (err) {
         notify({ title: "Init failed", body: String(err), level: "error" });
       }
@@ -896,8 +1058,12 @@ export default class CaliperDeck extends View {
 
   runGate(gate, cx) {
     const { cwd, on } = activeContext();
-    if (!cwd || this.runningGates) return;
-    this.gateResults[gate.id] = { running: true };
+    if (!cwd || this.runningGates || this.gateResults[gate.id]?.running) return;
+    const gen = this.repoGen;
+    const gGen = this.gateGen;
+    const token = ++this.gateRunSeq;
+    const base = this.repoRoot || cwd;
+    this.gateResults[gate.id] = { running: true, token };
     this.publishSharedState();
     cx.notify();
     cx.spawn(async (cx) => {
@@ -905,11 +1071,12 @@ export default class CaliperDeck extends View {
       const parts = splitCommand(gate.cmd);
       let res = { code: -1, stdout: "", stderr: "Empty command" };
       if (parts.length > 0) {
-        try { res = await exec(parts[0], parts.slice(1), { cwd, on, timeout: 120000 }); }
+        try { res = await exec(parts[0], parts.slice(1), { cwd: base, on, timeout: 120000 }); }
         catch (err) { res = { code: -1, stdout: "", stderr: String(err) }; }
       }
+      if (this.repoGen !== gen || this.gateGen !== gGen || this.gateResults[gate.id]?.token !== token) return;
       const tail = `${res.stdout || ""}\n${res.stderr || ""}`.trim().split(/\r?\n/).slice(-12).join("\n");
-      this.gateResults[gate.id] = { running: false, code: res.code, ms: Date.now() - started, output: tail || "(no output)" };
+      this.gateResults[gate.id] = { running: false, token, code: res.code, ms: Date.now() - started, output: tail || "(no output)" };
       if (res.code !== 0) { this.expandedGate = gate.id; playSound("blocked"); }
       this.publishSharedState();
       cx.notify();
@@ -918,34 +1085,44 @@ export default class CaliperDeck extends View {
 
   runAllGates(cx) {
     const { cwd, on } = activeContext();
-    if (!cwd || this.runningGates || !this.gates.length) return;
+    const anyRunning = this.runningGates || Object.values(this.gateResults).some((r) => r?.running);
+    if (!cwd || anyRunning || !this.gates.length) return;
+    const gen = this.repoGen;
+    const gGen = ++this.gateGen;
+    const batchToken = ++this.gateRunSeq;
+    const base = this.repoRoot || cwd;
+    const gatesSnapshot = [...this.gates];
     this.runningGates = true;
-    for (const g of this.gates) this.gateResults[g.id] = { running: true };
+    this.gateResults = {};
+    for (const g of gatesSnapshot) this.gateResults[g.id] = { running: true, token: batchToken };
     this.publishSharedState();
     cx.notify();
 
     cx.spawn(async (cx) => {
       let failed = 0;
-      for (const gate of this.gates) {
+      for (const gate of gatesSnapshot) {
+        if (this.repoGen !== gen || this.gateGen !== gGen) return;
         const started = Date.now();
         const parts = splitCommand(gate.cmd);
         let res = { code: -1, stdout: "", stderr: "Empty command" };
         if (parts.length > 0) {
-          try { res = await exec(parts[0], parts.slice(1), { cwd, on, timeout: 120000 }); }
+          try { res = await exec(parts[0], parts.slice(1), { cwd: base, on, timeout: 120000 }); }
           catch (err) { res = { code: -1, stdout: "", stderr: String(err) }; }
         }
+        if (this.repoGen !== gen || this.gateGen !== gGen) return;
         const tail = `${res.stdout || ""}\n${res.stderr || ""}`.trim().split(/\r?\n/).slice(-12).join("\n");
-        this.gateResults[gate.id] = { running: false, code: res.code, ms: Date.now() - started, output: tail || "(no output)" };
+        this.gateResults[gate.id] = { running: false, token: batchToken, code: res.code, ms: Date.now() - started, output: tail || "(no output)" };
         if (res.code !== 0) { failed++; this.expandedGate = gate.id; }
         this.publishSharedState();
         cx.notify();
       }
+      if (this.repoGen !== gen || this.gateGen !== gGen) return;
       this.runningGates = false;
       this.publishSharedState();
       const s = I18N[currentLang()];
       notify({
         title: failed === 0 ? s.gatesAllPass : s.gatesSomeFail(failed),
-        body: s.gatesSummary(this.gates.length - failed, this.gates.length),
+        body: s.gatesSummary(gatesSnapshot.length - failed, gatesSnapshot.length),
         level: failed === 0 ? "success" : "error",
       });
       playSound(failed === 0 ? "done" : "blocked");
@@ -955,12 +1132,15 @@ export default class CaliperDeck extends View {
 
   stageIntentNewFiles(cx) {
     const { cwd, on } = activeContext();
+    const gen = this.repoGen;
+    const base = this.repoRoot || cwd;
     const untracked = this.gitFiles.filter((f) => f.untracked).map((f) => f.path);
-    if (!cwd || !untracked.length) return;
+    if (!base || !untracked.length) return;
     cx.spawn(async (cx) => {
-      const res = await exec("git", ["add", "-N", "--", ...untracked], { cwd, on });
+      const res = await exec("git", ["add", "-N", "--", ...untracked], { cwd: base, on });
       if (res.code === 0) notify({ title: I18N[currentLang()].intentAddTitle, body: `git add -N (${untracked.length})`, level: "info" });
-      await this.refreshGit(cwd, on);
+      await this.refreshGit(cwd, on, gen);
+      if (this.repoGen !== gen) return;
       this.publishSharedState();
       cx.notify();
     });
@@ -975,9 +1155,13 @@ export default class CaliperDeck extends View {
     });
   }
 
+  isCleanableWorker(w) {
+    return w.status === "done" || (w.status === "idle" && (w.turn ?? 0) > 0);
+  }
+
   cleanDoneWorkers(cx) {
     const { workers } = this.getWorkspaceTerminals();
-    const targets = workers.filter((w) => w.status === "done" || w.status === "idle");
+    const targets = workers.filter((w) => this.isCleanableWorker(w));
     const s = I18N[currentLang()];
     if (!targets.length) { notify({ title: "Caliper", body: s.noCleanMsg, level: "info" }); return; }
     cx.spawn(async (cx) => {
@@ -1029,11 +1213,13 @@ export default class CaliperDeck extends View {
 
   refreshHandoff(cx) {
     const { cwd, on } = activeContext();
+    const gen = this.repoGen;
     cx.spawn(async (cx) => {
       if (cwd) {
-        await this.refreshGit(cwd, on);
-        await this.refreshBriefs(cwd, on);
+        await this.refreshGit(cwd, on, gen);
+        await this.refreshBriefs(cwd, on, gen);
       }
+      if (this.repoGen !== gen) return;
       this.handoffStatus = I18N[currentLang()].updatedAt(new Date().toLocaleTimeString());
       cx.notify();
     });
@@ -1042,25 +1228,15 @@ export default class CaliperDeck extends View {
   copyHandoff(cx) {
     const text = this.buildHandoffText();
     const s = I18N[currentLang()];
-    const plat = window()?.platform;
-    cx.spawn(async (cx) => {
-      try {
-        if (plat === "windows") {
-          const b64 = btoa(unescape(encodeURIComponent(text)));
-          await exec("powershell.exe", ["-NoProfile", "-Command", `$t=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')); Set-Clipboard -Value $t`]);
-        } else if (plat === "macos") {
-          await exec("sh", ["-c", `printf '%s' ${JSON.stringify(text)} | pbcopy`]);
-        } else {
-          await exec("sh", ["-c", `printf '%s' ${JSON.stringify(text)} | (xclip -selection clipboard 2>/dev/null || wl-copy 2>/dev/null)`]);
-        }
-        this.handoffFlash = s.copied;
-        notify({ title: s.copiedTitle, body: s.copiedBody, level: "success" });
-        cx.timer.after(3000, (cx) => { this.handoffFlash = ""; cx.notify(); });
-      } catch {
-        this.handoffFlash = "Copy failed";
-      }
-      cx.notify();
-    });
+    try {
+      cx.write_to_clipboard(text);
+      this.handoffFlash = s.copied;
+      notify({ title: s.copiedTitle, body: s.copiedBody, level: "success" });
+      cx.timer.after(3000, (cx) => { this.handoffFlash = ""; cx.notify(); });
+    } catch {
+      this.handoffFlash = "Copy failed";
+    }
+    cx.notify();
   }
 
   openHandoffTab(cx) {
@@ -1086,9 +1262,7 @@ export default class CaliperDeck extends View {
           const gitDir = await this.resolveGitDir(cwd, null);
           const sep = cwd.includes("\\") ? "\\" : "/";
           const hDir = gitDir ? `${gitDir}${sep}caliper-handoffs` : `${cwd}${sep}.caliper`;
-          const plat = window()?.platform;
-          if (plat === "windows") await exec("powershell.exe", ["-NoProfile", "-Command", `New-Item -ItemType Directory -Path '${hDir}' -Force | Out-Null`], { cwd });
-          else await exec("mkdir", ["-p", hDir], { cwd });
+          await ensureDir(hDir, cwd);
           const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
           const hFile = `${hDir}${sep}handoff-${stamp}.md`;
           await writeTextFile(hFile, `${snapshot}\n`, null);
@@ -1387,6 +1561,7 @@ export default class CaliperDeck extends View {
   renderQuickDispatch(t, cx) {
     const lang = currentLang();
     const s = I18N[lang];
+    const isLead = this.dispatchMode === "lead";
     return v_flex()
       .p(10)
       .rounded(9)
@@ -1394,7 +1569,49 @@ export default class CaliperDeck extends View {
       .border_1()
       .border_color(t.border)
       .gap(8)
-      .child(div().text_size(fs(11)).font_semibold().text_color(t.dim).child(s.dispatchTitle))
+      .child(
+        h_flex()
+          .items_center()
+          .justify_between()
+          .child(div().text_size(fs(11)).font_semibold().text_color(t.dim).child(s.dispatchTitle))
+          .child(
+            h_flex()
+              .p(2)
+              .gap(2)
+              .rounded(6)
+              .bg(t.background)
+              .border_1()
+              .border_color(t.border)
+              .child(
+                div()
+                  .id("dm-lead")
+                  .px(6)
+                  .py(2)
+                  .rounded(4)
+                  .cursor_pointer()
+                  .text_size(fs(10.5))
+                  .font_medium()
+                  .when(isLead, (el) => el.bg(alpha(t.accent, "24")))
+                  .text_color(isLead ? t.accent : t.dim)
+                  .on_click((_e, cx) => { this.dispatchMode = "lead"; cx.notify(); })
+                  .child(s.modeLead)
+              )
+              .child(
+                div()
+                  .id("dm-direct")
+                  .px(6)
+                  .py(2)
+                  .rounded(4)
+                  .cursor_pointer()
+                  .text_size(fs(10.5))
+                  .font_medium()
+                  .when(!isLead, (el) => el.bg(alpha(t.working, "24")))
+                  .text_color(!isLead ? t.working : t.dim)
+                  .on_click((_e, cx) => { this.dispatchMode = "direct"; cx.notify(); })
+                  .child(s.modeDirect)
+              )
+          )
+      )
       .child(
         div()
           .id("dispatch-input-box")
@@ -1460,7 +1677,7 @@ export default class CaliperDeck extends View {
     const highRiskCount = riskFiles.filter((f) => f.isHighRisk).length;
     const outScopeCount = riskFiles.filter((f) => f.outOfWhitelist).length;
 
-    const results = Object.values(this.gateResults);
+    const results = this.gates.map((g) => this.gateResults[g.id]).filter(Boolean);
     const passed = results.filter((r) => !r.running && r.code === 0).length;
     const failed = results.filter((r) => !r.running && r.code !== 0).length;
     const pct = this.gates.length ? Math.round((passed / this.gates.length) * 100) : 0;
@@ -1667,7 +1884,7 @@ export default class CaliperDeck extends View {
                                     .when(Boolean(brief), (r) => r.child(this.miniBtn(`br-${w.address}`, s.brief, t, () => this.openBriefPreview(brief), "file-text")))
                                     .when(isWorking, (r) => r.child(this.miniBtn(`st-${w.address}`, s.stop, t, () => hc(["interrupt", w.address]), "x")))
                                     .when(stuckIdle, (r) => r.child(this.miniBtn(`nd-${w.address}`, s.nudge, t, () => hc(["keys", w.address, "enter"]))))
-                                    .when(w.status === "done" || w.status === "idle", (r) => r.child(this.miniBtn(`cl-${w.address}`, s.clean, t, (_e, cx) => this.cleanWorker(w.address, cx), "check")))
+                                    .when(this.isCleanableWorker(w), (r) => r.child(this.miniBtn(`cl-${w.address}`, s.clean, t, (_e, cx) => this.cleanWorker(w.address, cx), "check")))
                                 )
                             )
                         )
@@ -1831,7 +2048,7 @@ export default class CaliperDeck extends View {
   renderHandoff(t, cx) {
     const s = I18N[currentLang()];
     const { workers } = this.getWorkspaceTerminals();
-    const results = Object.values(this.gateResults);
+    const results = this.gates.map((g) => this.gateResults[g.id]).filter(Boolean);
     const passed = results.filter((r) => !r.running && r.code === 0).length;
     const failed = results.filter((r) => !r.running && r.code !== 0).length;
     const gateSummary = results.length ? `${passed}/${this.gates.length}` : s.unverified;
@@ -1942,7 +2159,7 @@ export default class CaliperDeck extends View {
   renderFooter(t, cx) {
     const s = I18N[currentLang()];
     const { workers } = this.getWorkspaceTerminals();
-    const doneCount = workers.filter((w) => w.status === "done" || w.status === "idle").length;
+    const doneCount = workers.filter((w) => this.isCleanableWorker(w)).length;
 
     if (this.tab === "handoff") {
       return h_flex()
@@ -1971,8 +2188,9 @@ export default class CaliperDeck extends View {
 
   render(cx) {
     const t = theme();
-    const { cwd } = activeContext();
-    if (!checking() && cwd && cwd !== this.lastCwd) {
+    const { cwd, on } = activeContext();
+    const nextKey = JSON.stringify([on ?? null, cwd]);
+    if (!checking() && cwd && nextKey !== this.contextKey) {
       this.syncRepo(cx, true);
     }
     return v_flex()

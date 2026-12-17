@@ -38,7 +38,11 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
 fi
 
 TEMP_DIR=""
-cleanup() { [[ -n "$TEMP_DIR" && -d "$TEMP_DIR" ]] && rm -rf "$TEMP_DIR"; }
+cleanup() {
+  if [[ -n "$TEMP_DIR" && -d "$TEMP_DIR" ]]; then
+    rm -rf "$TEMP_DIR"
+  fi
+}
 trap cleanup EXIT
 
 SRC_ROOT=""
