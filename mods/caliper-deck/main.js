@@ -1022,12 +1022,21 @@ export default class CaliperDeck extends View {
         } catch {}
       }
 
-      run("tab.new", {
-        name: "caliper-handoff",
-        folder: cwd || undefined,
-        argv,
-        task: taskPrompt,
-      });
+      const isAgy = argv[0] === "agy" || argv[0] === "antigravity";
+      if (isAgy) {
+        run("tab.new", {
+          name: "caliper-handoff",
+          folder: cwd || undefined,
+          argv: [argv[0], "-i", taskPrompt],
+        });
+      } else {
+        run("tab.new", {
+          name: "caliper-handoff",
+          folder: cwd || undefined,
+          argv,
+          task: taskPrompt,
+        });
+      }
       this.handoffFlash = s.openedTab;
       notify({ title: s.handoffReadyTitle, body: `${argv[0]} · ${s.handoffReadyBody}`, level: "success" });
       cx.timer.after(3000, (cx) => { this.handoffFlash = ""; cx.notify(); });
