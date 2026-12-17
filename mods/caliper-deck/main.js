@@ -988,9 +988,10 @@ export default class CaliperDeck extends View {
   }
 
   openHandoffTab(cx) {
-    const { cwd } = activeContext();
+    const { cwd, on } = activeContext();
     const { lead } = this.getWorkspaceTerminals();
     const s = I18N[currentLang()];
+    const zh = currentLang() === "zh";
     const snapshot = this.buildHandoffText();
     const app = String(lead?.app || lead?.program?.key || "").toLowerCase();
     let argv = ["agy"];
@@ -999,20 +1000,39 @@ export default class CaliperDeck extends View {
     else if (app.includes("antigravity") || app.includes("agy")) argv = ["agy"];
     else if (Array.isArray(lead?.argv) && lead.argv.length > 0 && !lead.program?.shell) argv = lead.argv;
 
-    const taskPrompt = currentLang() === "zh"
-      ? `请接手上一轮 Caliper 主控会话，先阅读以下 15 行交接快照并继续推进（未获确认前不要擅自改代码或提交）：\n\n${snapshot}`
-      : `Continue from the previous Caliper coordinator session using this 15-line handoff snapshot (do not edit or commit until confirmed):\n\n${snapshot}`;
+    cx.spawn(async (cx) => {
+      let taskPrompt = zh
+        ? `请接手上一轮 Caliper 主控会话，先核对当前分支与 git status 并等待我确认后再改代码。`
+        : `Continue from the previous Caliper coordinator session; inspect current branch & git status and wait for confirmation before editing.`;
 
-    run("tab.new", {
-      name: "caliper-handoff",
-      folder: cwd || undefined,
-      argv,
-      task: taskPrompt,
+      if (cwd && !on) {
+        try {
+          const gitDir = await this.resolveGitDir(cwd, null);
+          const sep = cwd.includes("\\") ? "\\" : "/";
+          const hDir = gitDir ? `${gitDir}${sep}caliper-handoffs` : `${cwd}${sep}.caliper`;
+          const plat = window()?.platform;
+          if (plat === "windows") await exec("powershell.exe", ["-NoProfile", "-Command", `New-Item -ItemType Directory -Path '${hDir}' -Force | Out-Null`], { cwd });
+          else await exec("mkdir", ["-p", hDir], { cwd });
+          const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+          const hFile = `${hDir}${sep}handoff-${stamp}.md`;
+          await writeTextFile(hFile, `${snapshot}\n`, null);
+          taskPrompt = zh
+            ? `请接手上一轮 Caliper 主控会话，先读取交接快照并汇报当前进度（未获确认前勿改代码）: ${hFile}`
+            : `Continue from the previous Caliper coordinator session; read the handoff snapshot and report status first (do not edit yet): ${hFile}`;
+        } catch {}
+      }
+
+      run("tab.new", {
+        name: "caliper-handoff",
+        folder: cwd || undefined,
+        argv,
+        task: taskPrompt,
+      });
+      this.handoffFlash = s.openedTab;
+      notify({ title: s.handoffReadyTitle, body: `${argv[0]} · ${s.handoffReadyBody}`, level: "success" });
+      cx.timer.after(3000, (cx) => { this.handoffFlash = ""; cx.notify(); });
+      cx.notify();
     });
-    this.handoffFlash = s.openedTab;
-    notify({ title: s.handoffReadyTitle, body: `${argv[0]} · ${s.handoffReadyBody}`, level: "success" });
-    cx.timer.after(3000, (cx) => { this.handoffFlash = ""; cx.notify(); });
-    cx.notify();
   }
 
   openBriefPreview(briefPath) {
