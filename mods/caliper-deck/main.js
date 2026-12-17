@@ -117,6 +117,10 @@ const I18N = {
     expand: "展开",
     collapse: "收起",
     coordinatorRoot: "主控调度",
+    parallelCount: (n) => `${n} 并行`,
+    stRunning: "运行中",
+    stDone: "完成",
+    stBlocked: "阻塞",
     liveSync: "实时同步",
     cleanDone: (n) => `清理 (${n})`,
     handoffSummaryTitle: "当前现场概览",
@@ -195,6 +199,10 @@ const I18N = {
     expand: "Show",
     collapse: "Hide",
     coordinatorRoot: "Coordinator",
+    parallelCount: (n) => `${n} parallel`,
+    stRunning: "RUN",
+    stDone: "DONE",
+    stBlocked: "BLOCKED",
     liveSync: "Live",
     cleanDone: (n) => `Clean (${n})`,
     handoffSummaryTitle: "LIVE CONTEXT",
@@ -249,15 +257,25 @@ function activeContext() {
   return { space, focused: f, pane, cwd, on };
 }
 
-function inferRole(t) {
+function inferRoleBadge(t) {
   const lbl = t.labels?.["caliper.role"] || t.labels?.role;
-  if (lbl) return String(lbl).toLowerCase();
-  const src = `${t.template || ""} ${t.name || ""}`.toLowerCase();
-  if (src.includes("search")) return "search";
-  if (src.includes("arch")) return "arch";
-  if (src.includes("review")) return "review";
-  if (src.includes("impl")) return "impl";
-  return "worker";
+  if (lbl) return String(lbl).trim().toUpperCase();
+  return inferRole(t).toUpperCase();
+}
+
+function inferRole(t, customStages = null) {
+  const raw = String(t.labels?.["caliper.role"] || t.labels?.role || "").trim().toLowerCase();
+  if (raw && Array.isArray(customStages)) {
+    const customHit = customStages.find((st) => raw === st.id || raw.startsWith(`${st.id}-`) || raw.startsWith(`${st.id}_`));
+    if (customHit) return customHit.id;
+  }
+  const src = raw || `${t.template || ""} ${t.name || ""}`.toLowerCase();
+  if (/(^|[-_:\s])(search|recon)\b/.test(src) || src.includes("search")) return "search";
+  if (/(^|[-_:\s])arch\b/.test(src) || src.includes("arch")) return "arch";
+  if (/(^|[-_:\s])review\b/.test(src) || src.includes("review")) return "review";
+  if (/(^|[-_:\s])impl\b/.test(src) || src.includes("impl")) return "impl";
+  if (/(^|[-_:\s])gate\b/.test(src)) return "gate";
+  return raw ? (raw.split(/[-_:\s]/)[0] || raw) : "worker";
 }
 
 function inferTier(t) {
@@ -298,6 +316,8 @@ function roleColor(role, t) {
   return t.accent;
 }
 
+const PATTERN_REGEX_CACHE = new Map();
+
 function matchPathPattern(filePath, pattern) {
   const norm = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
   const pat = pattern.replace(/\\/g, "/").replace(/^\.\//, "").trim();
@@ -305,8 +325,13 @@ function matchPathPattern(filePath, pattern) {
   if (pat.endsWith("/*")) return norm.startsWith(pat.slice(0, -1));
   if (pat.endsWith("/")) return norm.startsWith(pat);
   if (pat.includes("*")) {
-    const escaped = pat.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
-    return new RegExp(`^${escaped}$`).test(norm);
+    let rx = PATTERN_REGEX_CACHE.get(pat);
+    if (!rx) {
+      const escaped = pat.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+      rx = new RegExp(`^${escaped}$`);
+      PATTERN_REGEX_CACHE.set(pat, rx);
+    }
+    return rx.test(norm);
   }
   return norm === pat || norm.startsWith(`${pat}/`);
 }
@@ -772,7 +797,7 @@ export default class CaliperDeck extends View {
     const working = workers.filter((w) => w.status === "working" || w.status === "blocked");
     let activeRole = "idle";
     if (working.length) {
-      const roles = working.map(inferRole);
+      const roles = working.map((w) => inferRole(w, this.customStages));
       activeRole = defs.find((d) => roles.includes(d.id))?.id || roles[0];
     } else if (this.runningGates || Object.keys(this.gateResults).length > 0) {
       activeRole = "gate";
@@ -793,16 +818,16 @@ export default class CaliperDeck extends View {
         const state = anyRun ? "working" : fail ? "blocked" : allPass ? "done" : "idle";
         return { ...st, state, count: this.gates.length };
       }
-      const list = workers.filter((w) => inferRole(w) === st.id);
+      const list = workers.filter((w) => inferRole(w, this.customStages) === st.id);
       const hasBlocked = list.some((w) => w.status === "blocked" || w.status === "error");
-      const hasWorking = list.some((w) => w.status === "working");
+      const workingCnt = list.filter((w) => w.status === "working").length;
       const doneCnt = list.filter((w) => w.status === "done" || w.status === "idle").length;
       let state = "idle";
       if (hasBlocked) state = "blocked";
-      else if (hasWorking) state = "working";
+      else if (workingCnt > 0) state = "working";
       else if (list.length > 0 && doneCnt === list.length) state = "done";
       else if (curIdx > idx) state = "done";
-      return { ...st, state, count: list.length };
+      return { ...st, state, count: workingCnt > 0 ? workingCnt : list.length };
     });
   }
 
@@ -1655,17 +1680,17 @@ export default class CaliperDeck extends View {
       );
   }
 
-  renderCockpit(t, cx) {
+  renderCockpit(t, cx, ws) {
     const s = I18N[currentLang()];
-    const { lead, workers, spacePanes } = this.getWorkspaceTerminals();
+    const { lead, workers, spacePanes } = ws;
     const STAGE_ORDER = { search: 0, arch: 1, impl: 2, review: 3, worker: 4 };
-    const orderedWorkers = [...workers].sort((a, b) => (STAGE_ORDER[inferRole(a)] ?? 9) - (STAGE_ORDER[inferRole(b)] ?? 9));
+    const orderedWorkers = [...workers].sort((a, b) => (STAGE_ORDER[inferRole(a, this.customStages)] ?? 9) - (STAGE_ORDER[inferRole(b, this.customStages)] ?? 9));
     const dockedSet = new Set(spacePanes.map((p) => p.terminal).filter(Boolean));
     const hasDockedWorkers = workers.some((w) => dockedSet.has(w.address));
     const now = Date.now();
     const effectsOn = layoutOptions()?.stage_effects !== "off";
 
-    const activeWhitelists = workers.filter((w) => inferRole(w) === "impl").flatMap(parseWhitelist);
+    const activeWhitelists = workers.filter((w) => inferRole(w, this.customStages) === "impl").flatMap(parseWhitelist);
     const untracked = this.gitFiles.filter((f) => f.untracked);
     const riskFiles = this.gitFiles
       .map((f) => ({
@@ -1725,132 +1750,205 @@ export default class CaliperDeck extends View {
                 .child(div().text_size(fs(11.5)).text_color(t.dim).child(s.idleWorkers))
             )
           )
-          .when(orderedWorkers.length > 0, (el) =>
-            el.child(
+          .when(orderedWorkers.length > 0, (el) => {
+            const BUS_X = 11;
+            const NODE_Y = 22;
+            const workerMeta = orderedWorkers.map((w) => {
+              const role = inferRole(w, this.customStages);
+              const badgeText = inferRoleBadge(w);
+              const col = roleColor(role, t);
+              const isWorking = w.status === "working";
+              const stuckIdle = w.status === "idle" && (w.turn === 0 || w.turn === undefined) && w.since && (now - w.since > 20000);
+              const isBlocked = stuckIdle || w.status === "blocked" || w.status === "error";
+              const isDone = !isWorking && !isBlocked;
+              const branchCol = isBlocked ? t.blocked : isWorking ? col : t.done;
+              return { w, role, badgeText, col, isWorking, stuckIdle, isBlocked, isDone, branchCol };
+            });
+            let lastLiveIdx = -1;
+            let lastDoneIdx = -1;
+            workerMeta.forEach((m, i) => {
+              if (m.isWorking || m.isBlocked) lastLiveIdx = i;
+              if (m.isDone) lastDoneIdx = i;
+            });
+            const workingCount = workerMeta.filter((m) => m.isWorking).length;
+            const hasBlockedAny = workerMeta.some((m) => m.isBlocked);
+            const firstLive = workerMeta.find((m) => m.isWorking);
+            const activeBusCol = hasBlockedAny && workingCount === 0 ? t.blocked : (firstLive ? firstLive.col : t.accent);
+            const anyLive = lastLiveIdx >= 0;
+            const rootTrunkCol = anyLive ? alpha(activeBusCol, "90") : lastDoneIdx >= 0 ? alpha(t.done, "55") : t.border;
+
+            return el.child(
               v_flex()
-                // Coordinator Root Header with trunk anchor
+                // Coordinator Root Header (shares exact w(24) bus column + BUS_X=11 with all worker rows)
                 .child(
                   h_flex()
                     .items_stretch()
-                    .gap(8)
                     .child(
-                      v_flex()
-                        .w(16)
+                      div()
+                        .w(24)
                         .flex_none()
-                        .items_center()
+                        .relative()
                         .child(
                           div()
-                            .size(16)
-                            .flex_none()
-                            .rounded(8)
-                            .bg(alpha(t.accent, "22"))
+                            .absolute()
+                            .left(3)
+                            .top(1)
+                            .size(18)
+                            .rounded(9)
+                            .bg(alpha(anyLive ? activeBusCol : t.accent, "22"))
                             .border_1()
-                            .border_color(t.accent)
+                            .border_color(anyLive ? activeBusCol : t.accent)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(renderProgramIcon(lead?.program, lead?.app || "antigravity", 10, t.accent))
+                            .child(renderProgramIcon(lead?.program, lead?.app || "antigravity", 10, anyLive ? activeBusCol : t.accent))
                         )
                         .child(
                           div()
-                            .flex_1()
-                            .min_h(10)
+                            .absolute()
+                            .left(BUS_X)
+                            .top(19)
+                            .bottom(0)
                             .w(2)
-                            .relative()
                             .overflow_hidden()
-                            .bg(alpha(t.accent, "70"))
-                            .when(effectsOn && orderedWorkers.some((w) => w.status === "working"), (tr) =>
-                              tr.child(div().id("root-sig").absolute().left(0).w(2).h(8).bg(t.accent).loop("top", { from: -8, to: 16, period: 800 }))
+                            .bg(rootTrunkCol)
+                            .when(anyLive && effectsOn, (tr) =>
+                              tr.child(div().id("root-sig").absolute().left(0).w(2).h(8).bg(activeBusCol).loop("top", { from: -8, to: 18, period: 800 }))
                             )
                         )
                     )
                     .child(
                       h_flex()
                         .flex_1()
-                        .pb(6)
+                        .min_w(0)
+                        .pt(2)
+                        .pb(8)
                         .items_center()
                         .justify_between()
-                        .child(div().text_size(fs(11.5)).font_semibold().text_color(t.foreground).child(`${s.coordinatorRoot} · ${lead?.program?.name || lead?.app || "Lead"}`))
-                        .child(div().text_size(fs(10.5)).text_color(t.dim).child(lead?.address || ""))
+                        .gap(6)
+                        .child(
+                          h_flex()
+                            .min_w(0)
+                            .items_center()
+                            .gap(6)
+                            .child(div().truncate().text_size(fs(11.5)).font_semibold().text_color(t.foreground).child(`${s.coordinatorRoot} · ${lead?.program?.name || lead?.app || "Lead"}`))
+                            .when(workingCount > 1, (r) => r.child(this.badge(s.parallelCount(workingCount), activeBusCol)))
+                        )
+                        .child(div().flex_none().text_size(fs(10.5)).text_color(t.dim).child(lead?.address || ""))
                     )
                 )
-                // Connected Worker Branches (├─ / └─ with animated signal pulse!)
-                .children(orderedWorkers.map((w, idx) => {
-                  const isLast = idx === orderedWorkers.length - 1;
-                  const role = inferRole(w);
-                  const col = roleColor(role, t);
+                // Connected Worker Branches (seamless continuous bus + circuit junction nodes)
+                .children(workerMeta.map((m, idx) => {
+                  const { w, badgeText, col, isWorking, stuckIdle, isBlocked, branchCol } = m;
+                  const isLast = idx === workerMeta.length - 1;
                   const wl = parseWhitelist(w);
                   const brief = w.labels?.["caliper.brief"];
                   const elapsed = w.since ? elapsedLabel(now - w.since) : "";
-                  const isWorking = w.status === "working";
-                  const stuckIdle = w.status === "idle" && (w.turn === 0 || w.turn === undefined) && w.since && (now - w.since > 20000);
-                  const branchCol = stuckIdle || w.status === "blocked" ? t.blocked : isWorking ? col : t.done;
+
+                  // Continuity invariant: row[i].outLive === row[i+1].inLive (zero seam between cards!)
+                  const trunkInLive = idx <= lastLiveIdx;
+                  const trunkOutLive = !isLast && idx < lastLiveIdx;
+                  const trunkInDone = !trunkInLive && idx <= lastDoneIdx;
+                  const trunkOutDone = !isLast && !trunkOutLive && idx < lastDoneIdx;
+                  const inCol = trunkInLive ? alpha(activeBusCol, "90") : trunkInDone ? alpha(t.done, "55") : t.border;
+                  const outCol = trunkOutLive ? alpha(activeBusCol, "90") : trunkOutDone ? alpha(t.done, "55") : t.border;
+                  const elbowCol = isWorking || isBlocked ? alpha(branchCol, "95") : alpha(t.done, "55");
+                  const statusLabel = isBlocked ? s.stBlocked : isWorking ? s.stRunning : s.stDone;
 
                   return h_flex()
                     .id(`wtree-${w.address}`)
                     .items_stretch()
-                    // Seamless tree trunk + horizontal signal elbow (zero gap at corner!)
+                    // Precision Signal Bus Gutter (w=24, centerline x=11..13, junction at y=NODE_Y)
                     .child(
                       div()
                         .w(24)
                         .flex_none()
                         .relative()
-                        // Top vertical trunk segment (x=7..9, y=0..19)
-                        .child(div().absolute().left(7).top(0).w(2).h(19).bg(alpha(branchCol, "90")))
-                        // Bottom vertical trunk continuation for non-last children
+                        // Top vertical bus segment (y=0..NODE_Y)
+                        .child(
+                          div()
+                            .absolute()
+                            .left(BUS_X)
+                            .top(0)
+                            .w(2)
+                            .h(NODE_Y)
+                            .overflow_hidden()
+                            .bg(inCol)
+                            .when(trunkInLive && effectsOn, (tr) =>
+                              tr.child(div().id(`tin-${w.address}`).absolute().left(0).w(2).h(10).bg(activeBusCol).loop("top", { from: -10, to: NODE_Y, period: 780 }))
+                            )
+                        )
+                        // Bottom vertical bus continuation (y=NODE_Y..bottom) for non-last children
                         .when(!isLast, (tr) =>
                           tr.child(
                             div()
                               .absolute()
-                              .left(7)
-                              .top(19)
+                              .left(BUS_X)
+                              .top(NODE_Y)
                               .bottom(0)
                               .w(2)
                               .overflow_hidden()
-                              .bg(t.border)
-                              .when(isWorking && effectsOn, (f) =>
-                                f.child(div().id(`ts-${w.address}`).absolute().left(0).w(2).h(16).bg(col).loop("top", { from: -16, to: 88, period: 900 }))
+                              .bg(outCol)
+                              .when(trunkOutLive && effectsOn, (f) =>
+                                f.child(div().id(`tout-${w.address}`).absolute().left(0).w(2).h(16).bg(activeBusCol).loop("top", { from: -16, to: 84, period: 820 }))
                               )
                           )
                         )
-                        // Horizontal elbow directly touching trunk at x=7 -> x=24 (zero gap!)
+                        // Horizontal branch wire (x=BUS_X+1 .. 24, touches card left accent bar)
                         .child(
                           div()
                             .absolute()
-                            .left(7)
-                            .top(17)
-                            .w(17)
+                            .left(BUS_X + 1)
+                            .top(NODE_Y - 1)
+                            .w(24 - (BUS_X + 1))
                             .h(2)
                             .overflow_hidden()
-                            .bg(alpha(branchCol, "90"))
+                            .bg(elbowCol)
                             .when(isWorking && effectsOn, (eb) =>
-                              eb.child(div().id(`eb-${w.address}`).absolute().top(0).w(7).h(2).bg(col).loop("left", { from: -7, to: 17, period: 750 }))
+                              eb.child(div().id(`eb-${w.address}`).absolute().top(0).w(6).h(2).bg(branchCol).loop("left", { from: -6, to: 13, period: 650 }))
                             )
                         )
+                        // Circuit junction node dot centered right over the T/L intersection
+                        .child(
+                          div()
+                            .id(`ndot-${w.address}`)
+                            .absolute()
+                            .left(BUS_X - 3)
+                            .top(NODE_Y - 4)
+                            .size(8)
+                            .rounded(4)
+                            .bg(branchCol)
+                            .border_1()
+                            .border_color(t.background)
+                            .when(isWorking && effectsOn, (d) => d.loop("opacity", { from: 0.45, to: 1, period: 900 }))
+                        )
                     )
-                    // Worker Card
+                    // Worker Card (items_stretch so the 3px left status bar renders full height!)
                     .child(
                       v_flex()
                         .flex_1()
-                        .pb(isLast ? 0 : 8)
+                        .min_w(0)
+                        .pb(isLast ? 0 : 7)
                         .child(
                           h_flex()
                             .id(`wk-${w.address}`)
+                            .items_stretch()
                             .overflow_hidden()
                             .rounded(8)
-                            .bg(isWorking ? alpha(col, "12") : t.surface)
+                            .bg(isWorking ? alpha(branchCol, "12") : isBlocked ? alpha(t.blocked, "12") : t.surface)
                             .border_1()
-                            .border_color(stuckIdle || w.status === "blocked" ? t.blocked : isWorking ? alpha(col, "80") : t.border)
+                            .border_color(isBlocked ? t.blocked : isWorking ? alpha(branchCol, "85") : t.border)
                             .child(
                               div()
                                 .w(3)
                                 .flex_none()
-                                .bg(stuckIdle || w.status === "blocked" ? t.blocked : statusColor(w.status, t))
-                                .when(isWorking && effectsOn, (b) => b.loop("opacity", { from: 0.35, to: 1, period: 1000 }))
+                                .bg(branchCol)
+                                .when(isWorking && effectsOn, (b) => b.loop("opacity", { from: 0.4, to: 1, period: 1000 }))
                             )
                             .child(
                               v_flex()
                                 .flex_1()
+                                .min_w(0)
                                 .px(10)
                                 .py(8)
                                 .gap(6)
@@ -1858,24 +1956,33 @@ export default class CaliperDeck extends View {
                                   h_flex()
                                     .items_center()
                                     .justify_between()
+                                    .gap(6)
                                     .child(
                                       h_flex()
+                                        .min_w(0)
                                         .items_center()
                                         .gap(6)
                                         .child(renderProgramIcon(w.program, w.template || w.app, 14, col))
-                                        .child(div().text_size(fs(12)).font_semibold().text_color(t.foreground).child(w.name || w.address))
-                                        .child(this.badge(role.toUpperCase(), col))
+                                        .child(div().min_w(0).truncate().text_size(fs(12)).font_semibold().text_color(t.foreground).child(w.name || w.address))
+                                        .child(this.badge(badgeText, col))
                                     )
                                     .child(
                                       h_flex()
+                                        .flex_none()
                                         .items_center()
-                                        .gap(4)
-                                        .when(Boolean(elapsed), (r) => r.child(uiIcon("clock", 11, t.dim)))
-                                        .child(div().text_size(fs(11)).text_color(t.dim).child(elapsed || inferTier(w)))
+                                        .gap(5)
+                                        .child(
+                                          h_flex()
+                                            .items_center()
+                                            .gap(4)
+                                            .child(div().size(5).rounded(3).bg(branchCol))
+                                            .child(div().text_size(fs(10.5)).font_medium().text_color(branchCol).child(statusLabel))
+                                        )
+                                        .when(Boolean(elapsed), (r) => r.child(div().text_size(fs(10.5)).text_color(t.dim).child(elapsed)))
                                     )
                                 )
                                 .when(stuckIdle, (row) => row.child(div().text_size(fs(11)).font_medium().text_color(t.blocked).child(s.stuckWarn)))
-                                .when(wl.length > 0, (row) => row.child(div().text_size(fs(11)).text_color(t.muted).child(`${s.whitelist}: ${wl.slice(0, 3).join(", ")}`)))
+                                .when(wl.length > 0, (row) => row.child(div().truncate().text_size(fs(11)).text_color(t.muted).child(`${s.whitelist}: ${wl.slice(0, 3).join(", ")}`)))
                                 .child(
                                   h_flex()
                                     .gap(4)
@@ -1890,8 +1997,8 @@ export default class CaliperDeck extends View {
                         )
                     );
                 }))
-            )
-          )
+            );
+          })
       )
       // 4. Hardware LED Gate Matrix
       .child(
@@ -2045,9 +2152,9 @@ export default class CaliperDeck extends View {
       );
   }
 
-  renderHandoff(t, cx) {
+  renderHandoff(t, cx, ws) {
     const s = I18N[currentLang()];
-    const { workers } = this.getWorkspaceTerminals();
+    const { workers } = ws;
     const results = this.gates.map((g) => this.gateResults[g.id]).filter(Boolean);
     const passed = results.filter((r) => !r.running && r.code === 0).length;
     const failed = results.filter((r) => !r.running && r.code !== 0).length;
@@ -2156,9 +2263,9 @@ export default class CaliperDeck extends View {
       );
   }
 
-  renderFooter(t, cx) {
+  renderFooter(t, cx, ws) {
     const s = I18N[currentLang()];
-    const { workers } = this.getWorkspaceTerminals();
+    const { workers } = ws;
     const doneCount = workers.filter((w) => this.isCleanableWorker(w)).length;
 
     if (this.tab === "handoff") {
@@ -2193,14 +2300,15 @@ export default class CaliperDeck extends View {
     if (!checking() && cwd && nextKey !== this.contextKey) {
       this.syncRepo(cx, true);
     }
+    const ws = this.getWorkspaceTerminals();
     return v_flex()
       .size_full()
       .bg(t.background)
       .text_color(t.foreground)
       .track_focus(this.handle)
       .child(this.renderHeader(t, cx))
-      .when(this.tab === "cockpit", (el) => el.child(this.renderCockpit(t, cx)))
-      .when(this.tab === "handoff", (el) => el.child(this.renderHandoff(t, cx)))
-      .child(this.renderFooter(t, cx));
+      .when(this.tab === "cockpit", (el) => el.child(this.renderCockpit(t, cx, ws)))
+      .when(this.tab === "handoff", (el) => el.child(this.renderHandoff(t, cx, ws)))
+      .child(this.renderFooter(t, cx, ws));
   }
 }
