@@ -1,0 +1,36 @@
+{
+  "stages": [
+    {
+      "id": "search",
+      "icon": "search",
+      "tpl": "codex-search",
+      "tier": "low",
+      "title": { "zh": "接口与调用链预查", "en": "API & Call-Graph" },
+      "desc": { "zh": "只读核对路由、契约与关联单测", "en": "Read-only route, contract & test scan" }
+    },
+    {
+      "id": "impl",
+      "icon": "terminal",
+      "tpl": "codex-impl",
+      "tier": "medium",
+      "title": { "zh": "并行前后端施工", "en": "Scoped Impl" },
+      "desc": { "zh": "按白名单改码并补齐单元测试", "en": "Whitelist implementation + unit tests" }
+    },
+    {
+      "id": "review",
+      "icon": "git-compare",
+      "tpl": "codex-review",
+      "tier": "medium",
+      "title": { "zh": "净室安全与去噪审", "en": "Clean Security Review" },
+      "desc": { "zh": "只读扫 diff，拦截 P0/P1 与冗余代码", "en": "Read-only diff review for P0/P1 & slop" }
+    },
+    {
+      "id": "gate",
+      "icon": "circle-check",
+      "tpl": null,
+      "tier": "verify",
+      "title": { "zh": "构建与端到端门禁", "en": "Build & E2E Gate" },
+      "desc": { "zh": "现场实跑 lint / build / test 核验退出码", "en": "Live lint, build & test exit-code gate" }
+    }
+  ]
+}

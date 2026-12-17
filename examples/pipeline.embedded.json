@@ -1,0 +1,36 @@
+{
+  "stages": [
+    {
+      "id": "search",
+      "icon": "search",
+      "tpl": "codex-search",
+      "tier": "low",
+      "title": { "zh": "调研与芯片勘误", "en": "Recon & Errata" },
+      "desc": { "zh": "只读扫寄存器/驱动调用链与爆炸半径", "en": "Read-only driver scan & blast radius" }
+    },
+    {
+      "id": "impl",
+      "icon": "terminal",
+      "tpl": "codex-impl",
+      "tier": "medium",
+      "title": { "zh": "固件白名单施工", "en": "Firmware Impl" },
+      "desc": { "zh": "隔离修改驱动/模块，禁碰共享工程文件", "en": "Scoped driver edits, no shared proj edits" }
+    },
+    {
+      "id": "review",
+      "icon": "git-compare",
+      "tpl": "codex-review",
+      "tier": "medium",
+      "title": { "zh": "净室并发与中断审查", "en": "Clean ISR Review" },
+      "desc": { "zh": "只读审 diff，重点查 ISR/DMA/栈溢出", "en": "Read-only review for ISR/DMA/stack safety" }
+    },
+    {
+      "id": "gate",
+      "icon": "circle-check",
+      "tpl": null,
+      "tier": "verify",
+      "title": { "zh": "Keil 编译与 HIL 门禁", "en": "Keil Build & HIL" },
+      "desc": { "zh": "现场实跑编译与 J-Link 上板自检", "en": "Live build & J-Link HIL verification" }
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "place": "none",
+  "link_handlers": [
+    {
+      "kind": "file",
+      "pattern": "(?i)\\.(md|ps1|sh|py|js|ts|tsx|jsx|json|yml|yaml|c|h|cpp|hpp|rs|go|toml|txt)$"
+    }
+  ]
+}
