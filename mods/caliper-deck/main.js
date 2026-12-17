@@ -14,12 +14,14 @@ import {
 const CHROME_ICON = (name) => `mods/workspace-chrome/${name}.svg`;
 const SLIDE_MOTION = { duration: 240, easing: "ease-out" };
 
-// Pre-built immutable GPU vector paths for smooth Bezier pipeline flow & gradient overlays (zero per-frame alloc)
+// Pre-built immutable GPU vector paths for seamless continuous Bezier optical-fiber flow & gradient layers
 const PATH_RECT = PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
 const PATH_TRUNK_FULL = PathBuilder.stroke(1.75).move_to(12, "0%").line_to(12, "100%").build();
+const PATH_TRUNK_GLOW = PathBuilder.stroke(6).move_to(12, "0%").line_to(12, "100%").build();
 const PATH_CURVE_CORE = PathBuilder.stroke(1.75).move_to(12, "0%").line_to(12, "22%").cubic_bezier_to(28, "50%", 12, "48%", 18, "50%").build();
-const PATH_CURVE_GLOW = PathBuilder.stroke(5.5).move_to(12, "0%").line_to(12, "22%").cubic_bezier_to(28, "50%", 12, "48%", 18, "50%").build();
-const PATH_CURVE_CONT = PathBuilder.stroke(1.75).move_to(12, "0%").line_to(12, "100%").build();
+const PATH_CURVE_GLOW = PathBuilder.stroke(6).move_to(12, "0%").line_to(12, "22%").cubic_bezier_to(28, "50%", 12, "48%", 18, "50%").build();
+const PATH_TURN_CORE = PathBuilder.stroke(1.75).move_to(12, "22%").cubic_bezier_to(28, "50%", 12, "48%", 18, "50%").build();
+const PATH_TURN_GLOW = PathBuilder.stroke(6).move_to(12, "22%").cubic_bezier_to(28, "50%", 12, "48%", 18, "50%").build();
 
 const pathLayer = (path, bg) => globalThis.window.paint_path(path, bg).absolute().top(0).left(0).size_full();
 const gradientLayer = (angle, fromCol, toCol) => pathLayer(PATH_RECT, Background.linear_gradient(angle, fromCol, toCol));
@@ -42,33 +44,21 @@ function alpha(hex, aa) {
   return hex;
 }
 
-let _frameScale = 1;
 let _frameLang = "zh";
 
 function refreshFrameCache() {
-  const s = settings() || {};
-  const zoom = Number(s.zoom) || 1;
-  const raw = Number(s.ui_font_size);
-  const logicalBase = raw > 0 ? (raw > 14.5 && zoom > 1.05 ? raw / zoom : raw) : 13;
-  _frameScale = Math.max(0.92, Math.min(1.25, logicalBase / 13));
   _frameLang = shared("caliper.lang") === "en" ? "en" : "zh";
 }
 
-function uiScale() {
-  return _frameScale;
-}
-const fs = (px) => Math.round(px * _frameScale * 10) / 10;
-
 function uiIcon(name, size, color) {
-  return svg(CHROME_ICON(name)).size(Math.round(size * uiScale())).flex_none().text_color(color);
+  return svg(CHROME_ICON(name)).size(size).flex_none().text_color(color);
 }
 
 function renderProgramIcon(program, tplFallback, size, color) {
-  const sz = Math.round(size * uiScale());
   if (program?.icon) {
     return program.tint
-      ? svg(program.icon).size(sz).flex_none().text_color(color)
-      : image(program.icon).w(sz).h(sz).flex_none();
+      ? svg(program.icon).size(size).flex_none().text_color(color)
+      : image(program.icon).w(size).h(size).flex_none();
   }
   const src = String(tplFallback || "").toLowerCase();
   let path = "icons/agent.svg";
@@ -79,8 +69,8 @@ function renderProgramIcon(program, tplFallback, size, color) {
   else if (src.includes("agy") || src.includes("antigravity")) { path = "icons/antigravity.svg"; monochrome = true; }
   else if (src.includes("gemini")) { path = "icons/gemini.svg"; monochrome = false; }
   return monochrome
-    ? svg(path).size(sz).flex_none().text_color(color)
-    : image(path).w(sz).h(sz).flex_none();
+    ? svg(path).size(size).flex_none().text_color(color)
+    : image(path).w(size).h(size).flex_none();
 }
 
 const DEFAULT_STAGES = [
@@ -1392,7 +1382,7 @@ export default class CaliperDeck extends View {
       .py(2)
       .rounded(99)
       .bg(alpha(color, "22"))
-      .text_size(fs(10.5))
+      .text_size(11)
       .font_semibold()
       .text_color(color)
       .child(text);
@@ -1407,7 +1397,7 @@ export default class CaliperDeck extends View {
       .cursor_pointer()
       .flex()
       .justify_center()
-      .text_size(fs(12))
+      .text_size(13)
       .font_medium()
       .when(active, (el) => el.bg(t.selected))
       .text_color(active ? t.foreground : t.muted)
@@ -1427,7 +1417,7 @@ export default class CaliperDeck extends View {
       .cursor_pointer()
       .items_center()
       .justify_center()
-      .text_size(fs(12))
+      .text_size(13)
       .font_medium()
       .bg(primary ? alpha(t.accent, "24") : t.raised)
       .text_color(primary ? t.foreground : t.muted)
@@ -1448,7 +1438,7 @@ export default class CaliperDeck extends View {
       .rounded(5)
       .cursor_pointer()
       .items_center()
-      .text_size(fs(11))
+      .text_size(11.5)
       .font_medium()
       .bg(t.raised)
       .text_color(t.muted)
@@ -1469,7 +1459,7 @@ export default class CaliperDeck extends View {
       .rounded(5)
       .cursor_pointer()
       .items_center()
-      .text_size(fs(11))
+      .text_size(11.5)
       .font_medium()
       .text_color(accentColor ? alpha(accentColor, "CC") : t.muted)
       .hover((el) => el.bg(accentColor ? alpha(accentColor, "1C") : t.hover).text_color(accentColor || t.foreground))
@@ -1509,9 +1499,9 @@ export default class CaliperDeck extends View {
           .items_center()
           .gap(5)
           .child(uiIcon(iconName, 12, color))
-          .child(div().text_size(fs(11)).text_color(t.dim).child(label))
+          .child(div().text_size(11.5).text_color(t.dim).child(label))
       )
-      .child(div().text_size(fs(14)).font_semibold().text_color(color).child(String(value)));
+      .child(div().text_size(14).font_semibold().text_color(color).child(String(value)));
   }
 
   renderHeader(t, cx) {
@@ -1544,7 +1534,7 @@ export default class CaliperDeck extends View {
           .py(4)
           .rounded(5)
           .cursor_pointer()
-          .text_size(fs(12))
+          .text_size(13)
           .text_color(t.muted)
           .hover((el) => el.bg(t.hover).text_color(t.foreground))
           .on_click((_e, cx) => this.syncRepo(cx, true))
@@ -1591,12 +1581,12 @@ export default class CaliperDeck extends View {
                 .items_center()
                 .gap(6)
                 .child(div().size(6).rounded(3).bg(t.accent))
-                .child(div().text_size(fs(10.5)).font_semibold().text_color(t.accent).child(s.contractTitle))
+                .child(div().text_size(11).font_semibold().text_color(t.accent).child(s.contractTitle))
             )
             .when(Boolean(rc.playbook), (el) => el.child(this.badge(String(rc.playbook), t.accent)))
         )
         .when(Boolean(rc.goal), (el) =>
-          el.child(div().text_size(fs(12.5)).font_semibold().text_color(t.foreground).child(String(rc.goal)))
+          el.child(div().text_size(13).font_semibold().text_color(t.foreground).child(String(rc.goal)))
         )
         .child(
           h_flex()
@@ -1631,7 +1621,7 @@ export default class CaliperDeck extends View {
               .items_center()
               .gap(5)
               .child(div().size(6).rounded(3).bg(this.hasAgentsMd ? p.green : t.dim))
-              .child(div().text_size(fs(11)).font_medium().text_color(this.hasAgentsMd ? t.foreground : t.dim).child(s.agentsReady))
+              .child(div().text_size(11.5).font_medium().text_color(this.hasAgentsMd ? t.foreground : t.dim).child(s.agentsReady))
           )
           .child(div().w(1).h(10).bg(t.border))
           .child(
@@ -1639,7 +1629,7 @@ export default class CaliperDeck extends View {
               .items_center()
               .gap(5)
               .child(div().size(6).rounded(3).bg(this.customStages ? t.accent : t.dim))
-              .child(div().text_size(fs(11)).text_color(this.customStages ? t.foreground : t.muted).child(this.customStages ? s.customPipe : s.defaultPipe))
+              .child(div().text_size(11.5).text_color(this.customStages ? t.foreground : t.muted).child(this.customStages ? s.customPipe : s.defaultPipe))
           )
       )
       .when(!this.customStages, (el) =>
@@ -1676,7 +1666,7 @@ export default class CaliperDeck extends View {
               .items_center()
               .cursor_text()
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-              .child(Input.new(this.dispatchInput).h_full().text_size(fs(12)).text_color(t.foreground))
+              .child(Input.new(this.dispatchInput).h_full().text_size(13).text_color(t.foreground))
           )
           .child(
             h_flex()
@@ -1692,7 +1682,7 @@ export default class CaliperDeck extends View {
                   .py(2)
                   .rounded(4)
                   .cursor_pointer()
-                  .text_size(fs(10))
+                  .text_size(11)
                   .font_semibold()
                   .when(isLead, (el) => el.bg(alpha(t.accent, "26")))
                   .text_color(isLead ? t.accent : t.dim)
@@ -1706,7 +1696,7 @@ export default class CaliperDeck extends View {
                   .py(2)
                   .rounded(4)
                   .cursor_pointer()
-                  .text_size(fs(10))
+                  .text_size(11)
                   .font_semibold()
                   .when(!isLead, (el) => el.bg(alpha(p.amber, "26")))
                   .text_color(!isLead ? p.amber : t.dim)
@@ -1741,7 +1731,7 @@ export default class CaliperDeck extends View {
               .on_click((_e, cx) => this.quickSpawn(r, cx))
               .on_mouse_down("right", (_e, cx) => this.openTemplatePreview(r.tpl, cx))
               .child(div().size(5).rounded(3).bg(rc))
-              .child(div().text_size(fs(11)).font_medium().text_color(t.muted).hover((el) => el.text_color(t.foreground)).child(lang === "zh" ? r.zh : r.en));
+              .child(div().text_size(11.5).font_medium().text_color(t.muted).hover((el) => el.text_color(t.foreground)).child(lang === "zh" ? r.zh : r.en));
           }))
       );
   }
@@ -1792,7 +1782,7 @@ export default class CaliperDeck extends View {
               .px(2)
               .items_center()
               .justify_between()
-              .child(div().text_size(fs(10.5)).font_semibold().text_color(t.dim).child(s.workersTitle(orderedWorkers.length)))
+              .child(div().text_size(11).font_semibold().text_color(t.dim).child(s.workersTitle(orderedWorkers.length)))
               .when(orderedWorkers.length > 0, (el) =>
                 el.child(
                   h_flex()
@@ -1814,7 +1804,7 @@ export default class CaliperDeck extends View {
                 .border_color(alpha(t.border, "70"))
                 .items_center()
                 .child(div().size(6).rounded(3).bg(t.dim))
-                .child(div().text_size(fs(11.5)).text_color(t.dim).child(s.idleWorkers))
+                .child(div().text_size(12).text_color(t.dim).child(s.idleWorkers))
             )
           )
           .when(orderedWorkers.length > 0, (el) => {
@@ -1855,7 +1845,7 @@ export default class CaliperDeck extends View {
                         .w(28)
                         .flex_none()
                         .relative()
-                        // Vertical stem exiting bottom of coordinator orb (x=12)
+                        // Continuous vertical optical-fiber stem exiting bottom of coordinator orb (x=12)
                         .child(
                           div()
                             .absolute()
@@ -1863,7 +1853,20 @@ export default class CaliperDeck extends View {
                             .right(0)
                             .top(24)
                             .bottom(0)
-                            .child(pathLayer(PATH_TRUNK_FULL, alpha(rootColor, anyLive ? "99" : "55")))
+                            .when(anyLive, (el) => el.child(pathLayer(PATH_TRUNK_GLOW, alpha(rootColor, "24"))))
+                            .child(pathLayer(PATH_TRUNK_FULL, alpha(rootColor, anyLive ? "CC" : "55")))
+                            .when(anyLive && effectsOn, (el) =>
+                              el.child(
+                                div()
+                                  .absolute()
+                                  .left(11)
+                                  .top(0)
+                                  .bottom(0)
+                                  .w(2)
+                                  .overflow_hidden()
+                                  .child(div().id("root-sp").absolute().left(0).w(2).h(10).rounded(1).bg(rootColor).loop("top", { from: -10, to: 22, period: 1000 }))
+                              )
+                            )
                         )
                         // Glowing coordinator orb centered at (x=12, y=15)
                         .child(
@@ -1904,10 +1907,10 @@ export default class CaliperDeck extends View {
                             .min_w(0)
                             .items_center()
                             .gap(6)
-                            .child(div().truncate().text_size(fs(11.5)).font_semibold().text_color(t.foreground).child(lead?.program?.name || lead?.app || s.coordinatorRoot))
+                            .child(div().truncate().text_size(12).font_semibold().text_color(t.foreground).child(lead?.program?.name || lead?.app || s.coordinatorRoot))
                             .when(workingCount > 1, (r) => r.child(this.badge(s.parallelCount(workingCount), rootColor)))
                         )
-                        .child(div().flex_none().text_size(fs(10.5)).text_color(t.dim).child(lead?.address || ""))
+                        .child(div().flex_none().text_size(11).text_color(t.dim).child(lead?.address || ""))
                     )
                 )
                 // Connected Worker Cards via Smooth GPU Cubic Bezier Curves!
@@ -1918,64 +1921,60 @@ export default class CaliperDeck extends View {
                   const brief = w.labels?.["caliper.brief"];
                   const elapsed = w.since ? elapsedLabel(now - w.since) : "";
 
+                  const isLive = isWorking || isBlocked;
                   const trunkContLive = !isLast && idx < lastLiveIdx;
                   const trunkContDone = !isLast && !trunkContLive && idx < lastDoneIdx;
-                  const contCol = trunkContLive ? alpha(activeBusCol, "99") : trunkContDone ? alpha(p.green, "55") : alpha(t.border, "80");
-                  const curveCol = isWorking || isBlocked ? alpha(branchCol, "CC") : alpha(p.green, "70");
+                  const curveCol = isLive ? alpha(branchCol, "CC") : alpha(p.green, "65");
 
                   return h_flex()
                     .id(`wtree-${w.address}`)
                     .items_stretch()
-                    // GPU Vector Bezier Flow Gutter (w=28, trunk at x=12, silky curve into card vertical center!)
+                    // Seamless Continuous Optical-Fiber Bezier Gutter (zero hard glow chop, zero double-alpha seam!)
                     .child(
                       div()
                         .w(28)
                         .flex_none()
                         .relative()
-                        // Continuous vertical spine to next sibling
-                        .when(!isLast, (g) =>
-                          g.child(
-                            div()
-                              .absolute()
-                              .inset_0()
-                              .child(pathLayer(PATH_CURVE_CONT, contCol))
-                          )
+                        // Case A: Active optical-fiber spine continues unbroken through this row to live sibling(s) below
+                        .when(trunkContLive, (g) =>
+                          g
+                            .child(div().absolute().inset_0().child(pathLayer(PATH_TRUNK_GLOW, alpha(activeBusCol, "24"))))
+                            .child(div().absolute().inset_0().child(pathLayer(PATH_TRUNK_FULL, alpha(activeBusCol, "CC"))))
+                            // Smooth branch turn peeling off at y=22% (no double-stacked glow on 0%..22%!)
+                            .when(isLive, (b) =>
+                              b.child(div().absolute().left(0).right(0).top(0).bottom(7).child(pathLayer(PATH_TURN_GLOW, alpha(branchCol, "24"))))
+                            )
+                            .child(div().absolute().left(0).right(0).top(0).bottom(7).child(pathLayer(PATH_TURN_CORE, curveCol)))
+                            // Clipped energy spark riding inside the vertical 2px core
+                            .when(effectsOn, (b) =>
+                              b.child(
+                                div()
+                                  .absolute()
+                                  .left(11)
+                                  .top(0)
+                                  .bottom(0)
+                                  .w(2)
+                                  .overflow_hidden()
+                                  .child(div().id(`sp-${w.address}`).absolute().left(0).w(2).h(14).rounded(1).bg(activeBusCol).loop("top", { from: -14, to: 88, period: 1050 }))
+                              )
+                            )
                         )
-                        // Soft outer neon glow behind active cubic Bezier curve
-                        .when(isWorking || isBlocked, (g) =>
-                          g.child(
-                            div()
-                              .absolute()
-                              .left(0)
-                              .right(0)
-                              .top(0)
-                              .bottom(isLast ? 0 : 7)
-                              .child(pathLayer(PATH_CURVE_GLOW, alpha(branchCol, "24")))
-                          )
+                        // Case B: This is the LAST live branch — continuous spine enters at y=0% and sweeps smoothly into card center
+                        .when(!trunkContLive && isLive, (g) =>
+                          g
+                            .when(!isLast && trunkContDone, (b) =>
+                              b.child(div().absolute().left(0).right(0).top("50%").bottom(0).child(pathLayer(PATH_TRUNK_FULL, alpha(p.green, "50"))))
+                            )
+                            .child(div().absolute().left(0).right(0).top(0).bottom(isLast ? 0 : 7).child(pathLayer(PATH_CURVE_GLOW, alpha(branchCol, "24"))))
+                            .child(div().absolute().left(0).right(0).top(0).bottom(isLast ? 0 : 7).child(pathLayer(PATH_CURVE_CORE, curveCol)))
                         )
-                        // Crisp cubic Bezier branch curve sweeping smoothly into exact card vertical center
-                        .child(
-                          div()
-                            .absolute()
-                            .left(0)
-                            .right(0)
-                            .top(0)
-                            .bottom(isLast ? 0 : 7)
-                            .child(pathLayer(PATH_CURVE_CORE, curveCol))
-                        )
-                        // Animated energy spark gliding down the active spine
-                        .when(!isLast && trunkContLive && effectsOn, (g) =>
-                          g.child(
-                            div()
-                              .id(`sp-${w.address}`)
-                              .absolute()
-                              .left(11)
-                              .w(2)
-                              .h(14)
-                              .rounded(1)
-                              .bg(activeBusCol)
-                              .loop("top", { from: -10, to: 82, period: 1100 })
-                          )
+                        // Case C: Calm completed branch below all live branches
+                        .when(!trunkContLive && !isLive, (g) =>
+                          g
+                            .when(!isLast, (b) =>
+                              b.child(div().absolute().inset_0().child(pathLayer(PATH_TRUNK_FULL, alpha(p.green, "50"))))
+                            )
+                            .child(div().absolute().left(0).right(0).top(0).bottom(isLast ? 0 : 7).child(pathLayer(isLast ? PATH_CURVE_CORE : PATH_TURN_CORE, curveCol)))
                         )
                     )
                     // Refined Border-Light Linear-Style Worker Card (click header to peek; ghost action footer!)
@@ -2027,7 +2026,7 @@ export default class CaliperDeck extends View {
                                     .items_center()
                                     .gap(7)
                                     .child(renderProgramIcon(w.program, w.template || w.app, 15, col))
-                                    .child(div().min_w(0).truncate().text_size(fs(12)).font_semibold().text_color(t.foreground).child(w.name || w.address))
+                                    .child(div().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground).child(w.name || w.address))
                                     .child(this.badge(chipText, col))
                                 )
                                 .child(
@@ -2038,14 +2037,14 @@ export default class CaliperDeck extends View {
                                     .when(isWorking && effectsOn, (r) => r.child(svg(CHROME_ICON("spinner")).size(11).flex_none().text_color(branchCol).spin(900)))
                                     .when(isBlocked, (r) => r.child(div().size(6).rounded(3).bg(p.red).loop("opacity", { from: 0.25, to: 1, period: 600 })))
                                     .when(!isWorking && !isBlocked, (r) => r.child(uiIcon("check", 11, p.green)))
-                                    .child(div().text_size(fs(10.5)).font_medium().text_color(isWorking || isBlocked ? branchCol : t.dim).child(elapsed || (isBlocked ? s.stBlocked : isWorking ? s.stRunning : s.stDone)))
+                                    .child(div().text_size(11).font_medium().text_color(isWorking || isBlocked ? branchCol : t.dim).child(elapsed || (isBlocked ? s.stBlocked : isWorking ? s.stRunning : s.stDone)))
                                 )
                             )
                             .when(stuckIdle, (row) =>
-                              row.child(div().px(11).pb(4).text_size(fs(10.5)).font_medium().text_color(p.red).child(s.stuckWarn))
+                              row.child(div().px(11).pb(4).text_size(11).font_medium().text_color(p.red).child(s.stuckWarn))
                             )
                             .when(wl.length > 0, (row) =>
-                              row.child(div().px(11).pb(5).truncate().text_size(fs(10.5)).text_color(t.dim).child(`${s.whitelist}: ${wl.slice(0, 3).join(", ")}`))
+                              row.child(div().px(11).pb(5).truncate().text_size(11).text_color(t.dim).child(`${s.whitelist}: ${wl.slice(0, 3).join(", ")}`))
                             )
                             // Row 2: Borderless Ghost Action Strip (zero clunky boxed button soup!)
                             .child(
@@ -2097,7 +2096,7 @@ export default class CaliperDeck extends View {
                   .items_center()
                   .gap(6)
                   .child(uiIcon("circle-check", 12, t.dim))
-                  .child(div().truncate().text_size(fs(11)).text_color(t.dim).child(s.noGates))
+                  .child(div().truncate().text_size(11.5).text_color(t.dim).child(s.noGates))
               )
           : v_flex()
               .p(10)
@@ -2115,9 +2114,9 @@ export default class CaliperDeck extends View {
                       .items_center()
                       .gap(6)
                       .child(uiIcon("circle-check", 13, failed > 0 ? pal(t).red : passed > 0 ? pal(t).green : t.dim))
-                      .child(div().text_size(fs(10.5)).font_semibold().text_color(t.dim).child(s.gatesTitle))
+                      .child(div().text_size(11).font_semibold().text_color(t.dim).child(s.gatesTitle))
                   )
-                  .child(div().text_size(fs(11.5)).font_semibold().text_color(failed > 0 ? pal(t).red : passed > 0 ? pal(t).green : t.dim).child(`${pct}%`))
+                  .child(div().text_size(12).font_semibold().text_color(failed > 0 ? pal(t).red : passed > 0 ? pal(t).green : t.dim).child(`${pct}%`))
               )
               .child(this.healthBar(passed, failed, this.gates.length, t))
               .children(this.gates.map((g) => {
@@ -2153,7 +2152,7 @@ export default class CaliperDeck extends View {
                               .border_color(ledCol)
                               .when(Boolean(r?.running) && effectsOn, (d) => d.loop("opacity", { from: 0.25, to: 1, period: 600 }))
                           )
-                          .child(div().truncate().text_size(fs(11.5)).text_color(t.foreground).child(g.label))
+                          .child(div().truncate().text_size(12).text_color(t.foreground).child(g.label))
                       )
                       .child(
                         h_flex()
@@ -2164,7 +2163,7 @@ export default class CaliperDeck extends View {
                       )
                   )
                   .when(expanded && Boolean(r?.output), (el) =>
-                    el.child(div().p(8).rounded(6).bg(t.background).border_1().border_color(t.border).text_size(fs(11)).text_color(t.foreground).child(r.output))
+                    el.child(div().p(8).rounded(6).bg(t.background).border_1().border_color(t.border).text_size(11.5).text_color(t.foreground).child(r.output))
                   );
               }))
       )
@@ -2185,7 +2184,7 @@ export default class CaliperDeck extends View {
                 .border_color(alpha(gCol, "35"))
                 .items_center()
                 .child(uiIcon("check", 12, gCol))
-                .child(div().text_size(fs(11)).text_color(gCol).child(s.riskClean))
+                .child(div().text_size(11.5).text_color(gCol).child(s.riskClean))
             );
           })
           .when(riskFiles.length > 0, (el) => {
@@ -2215,7 +2214,7 @@ export default class CaliperDeck extends View {
                         .gap(6)
                         .on_click((_e, cx) => { this.riskExpanded = !this.riskExpanded; cx.notify(); })
                         .child(div().size(6).rounded(3).flex_none().bg(rCol))
-                        .child(div().truncate().text_size(fs(11.5)).font_medium().text_color(t.foreground).child(s.riskSummary(highRiskCount, outScopeCount, untracked.length)))
+                        .child(div().truncate().text_size(12).font_medium().text_color(t.foreground).child(s.riskSummary(highRiskCount, outScopeCount, untracked.length)))
                         .child(uiIcon(this.riskExpanded ? "chevron-down" : "chevron-right", 12, t.dim))
                     )
                     .when(untracked.length > 0, (b) =>
@@ -2236,7 +2235,7 @@ export default class CaliperDeck extends View {
                           .items_center()
                           .justify_between()
                           .gap(6)
-                          .child(div().truncate().text_size(fs(11)).text_color(t.foreground).child(f.path))
+                          .child(div().truncate().text_size(11.5).text_color(t.foreground).child(f.path))
                           .child(
                             h_flex()
                               .gap(4)
@@ -2273,7 +2272,7 @@ export default class CaliperDeck extends View {
             h_flex()
               .items_center()
               .justify_between()
-              .child(div().text_size(fs(11)).font_semibold().text_color(t.dim).child(s.handoffSummaryTitle))
+              .child(div().text_size(11.5).font_semibold().text_color(t.dim).child(s.handoffSummaryTitle))
               .child(
                 h_flex()
                   .px(7)
@@ -2283,7 +2282,7 @@ export default class CaliperDeck extends View {
                   .items_center()
                   .bg(alpha(this.handoffFlash ? t.accent : t.done, "20"))
                   .child(div().size(6).rounded(3).bg(this.handoffFlash ? t.accent : t.done))
-                  .child(div().text_size(fs(10.5)).font_semibold().text_color(this.handoffFlash ? t.accent : t.done).child(this.handoffFlash || s.liveSync))
+                  .child(div().text_size(11).font_semibold().text_color(this.handoffFlash ? t.accent : t.done).child(this.handoffFlash || s.liveSync))
               )
           )
           .child(
@@ -2312,22 +2311,22 @@ export default class CaliperDeck extends View {
             div()
               .id("toggle-raw-snap")
               .cursor_pointer()
-              .text_size(fs(11.5))
+              .text_size(12)
               .font_medium()
               .text_color(t.accent)
               .on_click((_e, cx) => { this.showRawSnapshot = !this.showRawSnapshot; cx.notify(); })
               .child(this.showRawSnapshot ? s.rawSnapshotHide : s.rawSnapshotShow)
           )
           .when(this.showRawSnapshot, (el) =>
-            el.child(div().p(9).rounded(6).bg(t.background).border_1().border_color(t.border).text_size(fs(11.5)).text_color(t.foreground).child(this.buildHandoffText()))
+            el.child(div().p(9).rounded(6).bg(t.background).border_1().border_color(t.border).text_size(12).text_color(t.foreground).child(this.buildHandoffText()))
           )
       )
       .child(
         v_flex()
           .gap(7)
-          .child(div().text_size(fs(11)).font_semibold().text_color(t.dim).child(s.recentBriefsTitle(this.recentBriefs.length)))
+          .child(div().text_size(11.5).font_semibold().text_color(t.dim).child(s.recentBriefsTitle(this.recentBriefs.length)))
           .when(this.recentBriefs.length === 0, (el) =>
-            el.child(div().p(11).rounded(8).bg(t.surface).border_1().border_color(t.border).text_size(fs(11.5)).text_color(t.dim).child(s.noBriefs))
+            el.child(div().p(11).rounded(8).bg(t.surface).border_1().border_color(t.border).text_size(12).text_color(t.dim).child(s.noBriefs))
           )
           .when(this.recentBriefs.length > 0, (el) =>
             el.child(
@@ -2354,7 +2353,7 @@ export default class CaliperDeck extends View {
                         .items_center()
                         .gap(7)
                         .child(uiIcon("file-text", 13, t.accent))
-                        .child(div().text_size(fs(11.5)).text_color(t.foreground).child(base))
+                        .child(div().text_size(12).text_color(t.foreground).child(base))
                     )
                     .child(uiIcon("chevron-right", 12, t.dim));
                 }))
@@ -2399,6 +2398,7 @@ export default class CaliperDeck extends View {
     const ws = this.getWorkspaceTerminals();
     return v_flex()
       .size_full()
+      .text_size(13)
       .bg(t.background)
       .text_color(t.foreground)
       .track_focus(this.handle)

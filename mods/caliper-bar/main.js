@@ -22,18 +22,8 @@ function alpha(hex, aa) {
   return hex;
 }
 
-let _barScale = 1;
-function refreshBarScale() {
-  const s = settings() || {};
-  const zoom = Number(s.zoom) || 1;
-  const raw = Number(s.ui_font_size);
-  const logicalBase = raw > 0 ? (raw > 14.5 && zoom > 1.05 ? raw / zoom : raw) : 13;
-  _barScale = Math.max(0.92, Math.min(1.25, logicalBase / 13));
-}
-const fs = (px) => Math.round(px * _barScale * 10) / 10;
-
 function uiIcon(name, size, color) {
-  return svg(CHROME_ICON(name)).size(Math.round(size * _barScale)).flex_none().text_color(color);
+  return svg(CHROME_ICON(name)).size(size).flex_none().text_color(color);
 }
 
 function findNode(node, id) {
@@ -69,7 +59,7 @@ export default class CaliperBar extends View {
       .cursor_pointer()
       .items_center()
       .when(active, (el) => el.bg(t.selected))
-      .text_size(fs(11))
+      .text_size(12)
       .font_medium()
       .text_color(active ? t.foreground : t.muted)
       .hover((el) => el.bg(active ? t.selected : t.hover).text_color(t.foreground))
@@ -99,7 +89,6 @@ export default class CaliperBar extends View {
   }
 
   render() {
-    refreshBarScale();
     const t = theme();
     const lang = shared("caliper.lang") === "en" ? "en" : "zh";
     const zh = lang === "zh";
@@ -139,6 +128,7 @@ export default class CaliperBar extends View {
 
     return h_flex()
       .size_full()
+      .text_size(13)
       .px(6)
       .pb(4)
       .gap(10)
@@ -163,7 +153,7 @@ export default class CaliperBar extends View {
               .child(div().w(1).h(6).bg(t.dim))
               .child(div().w(2).h(12).rounded(1).bg(alpha(t.accent, "99")))
           )
-          .child(div().text_size(fs(12)).font_semibold().text_color(t.foreground).child("CALIPER"))
+          .child(div().text_size(13).font_semibold().text_color(t.foreground).child("CALIPER"))
           .when(Boolean(sum.custom), (el) =>
             el.child(
               div()
@@ -171,7 +161,7 @@ export default class CaliperBar extends View {
                 .py(1)
                 .rounded(4)
                 .bg(alpha(t.accent, "20"))
-                .text_size(fs(10))
+                .text_size(10.5)
                 .font_semibold()
                 .text_color(t.accent)
                 .child(zh ? "定制" : "CUSTOM")
@@ -189,7 +179,7 @@ export default class CaliperBar extends View {
                 .border_1()
                 .border_color(t.border)
                 .child(uiIcon("git-branch", 11, t.dim))
-                .child(div().text_size(fs(11)).text_color(t.muted).child(space.branch))
+                .child(div().text_size(11.5).text_color(t.muted).child(space.branch))
             )
           )
       )
@@ -231,9 +221,9 @@ export default class CaliperBar extends View {
                   .when(isDone, (el) => el.child(uiIcon("check", 10, green)))
                   .when(isBlocked, (el) => el.child(div().size(6).rounded(3).bg(t.blocked).loop("opacity", { from: 0.2, to: 1, period: 550 })))
                   .when(st.state === "idle", (el) => el.child(uiIcon(st.icon || "terminal", 11, t.dim)))
-                  .child(div().min_w(0).truncate().text_size(fs(11.5)).font_medium().text_color(isWorking || isBlocked || isDone ? t.foreground : t.dim).child(label))
+                  .child(div().min_w(0).truncate().text_size(12).font_medium().text_color(isWorking || isBlocked || isDone ? t.foreground : t.dim).child(label))
                   .when((st.count || 0) > 0 && isWorking, (el) =>
-                    el.child(div().px(4).rounded(99).bg(alpha(col, "28")).text_size(fs(9.5)).font_semibold().text_color(col).child(String(st.count)))
+                    el.child(div().px(4).rounded(99).bg(alpha(col, "28")).text_size(10.5).font_semibold().text_color(col).child(String(st.count)))
                   );
               }))
           )
@@ -298,7 +288,7 @@ export default class CaliperBar extends View {
               .border_color(sum.gateFailed > 0 ? alpha(t.blocked, "80") : t.border)
               .hover((el) => el.bg(t.hover))
               .on_click(() => run("caliper-deck.run_gates"))
-              .child(div().text_size(fs(10.5)).font_medium().text_color(t.dim).child(zh ? "门禁" : "GATES"))
+              .child(div().text_size(11.5).font_medium().text_color(t.dim).child(zh ? "门禁" : "GATES"))
               .children((gateLeds.length > 0 ? gateLeds : Array.from({ length: Math.max(1, sum.gateTotal || 3) }, () => "unver")).slice(0, 6).map((st, idx) => {
                 const col = st === "pass" ? green : st === "fail" ? t.blocked : st === "run" ? t.working : t.dim;
                 return div()
@@ -335,7 +325,7 @@ export default class CaliperBar extends View {
               .py(3)
               .rounded(5)
               .cursor_pointer()
-              .text_size(fs(11))
+              .text_size(12)
               .font_medium()
               .text_color(t.muted)
               .hover((el) => el.bg(t.hover).text_color(t.foreground))

@@ -1,5 +1,5 @@
 // Caliper File & Brief Preview Floating Window (opened by link.js or caliper-deck).
-// Resolves relative paths against source cwd, strips :line/#L suffixes, and follows global ui_font_size.
+// Resolves relative paths against source cwd, strips :line/#L suffixes, and follows host UI/editor fonts natively.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -11,15 +11,6 @@ function alpha(hex, aa) {
   if (hex.length === 9) return `${hex.slice(0, 7)}${aa}`;
   return hex;
 }
-
-function uiScale() {
-  const s = settings() || {};
-  const zoom = Number(s.zoom) || 1;
-  const raw = Number(s.ui_font_size);
-  const logicalBase = raw > 0 ? (raw > 14.5 && zoom > 1.05 ? raw / zoom : raw) : 13;
-  return Math.max(0.92, Math.min(1.25, logicalBase / 13));
-}
-const fs = (px) => Math.round(px * uiScale() * 10) / 10;
 
 function resolveTargetPath(rawPath, cwd) {
   if (!rawPath) return "";
@@ -76,6 +67,7 @@ export default class CaliperPreview extends View {
 
     return v_flex()
       .size_full()
+      .text_size(13)
       .bg(t.background)
       .text_color(t.foreground)
       .border_1()
@@ -105,13 +97,13 @@ export default class CaliperPreview extends View {
                   .flex_none()
                   .bg(alpha(t.accent, "22"))
                   .text_color(t.accent)
-                  .text_size(fs(10.5))
+                  .text_size(11)
                   .font_semibold()
                   .child(zh ? "预览" : "PREVIEW")
               )
-              .child(div().min_w(0).truncate().text_size(fs(12.5)).font_semibold().text_color(t.foreground).child(this.path || (zh ? "Caliper 预览" : "Caliper Preview")))
+              .child(div().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground).child(this.path || (zh ? "Caliper 预览" : "Caliper Preview")))
               .when(this.targetLine > 1, (el) =>
-                el.child(div().flex_none().text_size(fs(11.5)).text_color(t.accent).child(`:L${this.targetLine}`))
+                el.child(div().flex_none().text_size(12).text_color(t.accent).child(`:L${this.targetLine}`))
               )
           )
           .child(
@@ -125,7 +117,7 @@ export default class CaliperPreview extends View {
               .bg(t.raised)
               .border_1()
               .border_color(t.border)
-              .text_size(fs(11.5))
+              .text_size(12)
               .text_color(t.foreground)
               .hover((el) => el.bg(t.hover))
               .on_click(() => { if (p.overlay) closeOverlay(p.overlay); })
@@ -139,8 +131,8 @@ export default class CaliperPreview extends View {
           .overflow_y_scrollbar()
           .p(10)
           .gap(1)
-          .when(this.loading, (el) => el.child(div().text_size(fs(12)).text_color(t.muted).child(zh ? "加载中..." : "Loading...")))
-          .when(Boolean(this.error), (el) => el.child(div().text_size(fs(12)).text_color(t.blocked).child(this.error)))
+          .when(this.loading, (el) => el.child(div().text_size(12.5).text_color(t.muted).child(zh ? "加载中..." : "Loading...")))
+          .when(Boolean(this.error), (el) => el.child(div().text_size(12.5).text_color(t.blocked).child(this.error)))
           .children(slice.map((text, i) => {
             const lineNo = start + i;
             const hit = lineNo === this.targetLine && this.targetLine > 1;
@@ -152,8 +144,8 @@ export default class CaliperPreview extends View {
               .gap(10)
               .rounded(4)
               .when(hit, (el) => el.bg(alpha(t.accent, "20")))
-              .child(div().w(38).flex_none().text_size(fs(11)).text_color(hit ? t.accent : t.dim).child(String(lineNo)))
-              .child(div().flex_1().min_w(0).text_size(fs(12)).text_color(t.foreground).child(text || " "));
+              .child(div().w(38).flex_none().text_size(11.5).text_color(hit ? t.accent : t.dim).child(String(lineNo)))
+              .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.foreground).child(text || " "));
           }))
       );
   }
