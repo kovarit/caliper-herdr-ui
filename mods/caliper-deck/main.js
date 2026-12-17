@@ -16,8 +16,22 @@ const SLIDE_MOTION = { duration: 240, easing: "ease-out" };
 
 // Pre-built immutable GPU vector paths for Top-Down DAG S-curves, Hero Ring Gauge, and Blueprint connector
 const PATH_RECT = PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
-const PATH_H_LINE = PathBuilder.stroke(1.75).move_to("12%", "50%").line_to("88%", "50%").build();
-const PATH_RING_TRACK = PathBuilder.stroke(3.5).move_to(22, 4).arc_to(18, 18, 0, false, true, 22, 40).arc_to(18, 18, 0, false, true, 22, 4).build();
+// Percentage-based exact 48-segment trigonometric ring arc (100% mathematically circular at ANY DPI/zoom!)
+function buildRingArc(fraction) {
+  const f = Math.max(0.02, Math.min(1, Number(fraction) || 0));
+  const steps = Math.max(4, Math.round(48 * f));
+  const r = 41; // 41% radius centered at (50%, 50%) -> leaves clean stroke margin inside 100% box
+  const pb = PathBuilder.stroke(3.5);
+  for (let i = 0; i <= steps; i++) {
+    const theta = (i / 48) * Math.PI * 2;
+    const x = `${(50 + r * Math.sin(theta)).toFixed(2)}%`;
+    const y = `${(50 - r * Math.cos(theta)).toFixed(2)}%`;
+    if (i === 0) pb.move_to(x, y);
+    else pb.line_to(x, y);
+  }
+  return pb.build();
+}
+const PATH_RING_FULL = buildRingArc(1);
 const DAG_PATHS = {
   // 1 -> 1 centered vertical conduit
   c11: PathBuilder.stroke(2).move_to("50%", "0%").line_to("50%", "100%").build(),
@@ -39,17 +53,16 @@ const DAG_PATHS = {
   g22R: PathBuilder.stroke(7).move_to("75.5%", "0%").line_to("75.5%", "100%").build(),
 };
 
-function buildRingArc(fraction) {
-  const f = Math.max(0.02, Math.min(1, Number(fraction) || 0));
-  if (f >= 0.999) return PATH_RING_TRACK;
-  const angle = f * Math.PI * 2;
-  const endX = Math.round((22 + 18 * Math.sin(angle)) * 100) / 100;
-  const endY = Math.round((22 - 18 * Math.cos(angle)) * 100) / 100;
-  return PathBuilder.stroke(3.5).move_to(22, 4).arc_to(18, 18, 0, f > 0.5, true, endX, endY).build();
-}
-
 const pathLayer = (path, bg) => globalThis.window.paint_path(path, bg).absolute().top(0).left(0).size_full();
-const gradientLayer = (angle, fromCol, toCol) => pathLayer(PATH_RECT, Background.linear_gradient(angle, fromCol, toCol));
+// Native rounded card atmospheric tint + centered top-edge specular light catch (100% clipped to rounded corners, zero square bleed!)
+function cardTint(col, alphaHex = "10", radius = 12) {
+  return div()
+    .absolute()
+    .inset_0()
+    .rounded(radius)
+    .bg(alpha(col, alphaHex))
+    .child(div().absolute().top(0).left("15%").right("15%").h(1).bg(alpha(col, "55")));
+}
 
 // True chromatic palette from active Herdr theme (avoids dull monochrome slate-blue mud)
 function pal(t) {
@@ -1610,40 +1623,45 @@ export default class CaliperDeck extends View {
     const failN = total > 0 ? Math.round((failed / safeTotal) * segs) : 0;
     return h_flex()
       .w_full()
-      .h(6)
+      .p(3)
       .gap(3)
+      .rounded(5)
+      .bg(t.background)
+      .border_1()
+      .border_color(alpha(t.foreground, "0E"))
       .children(Array.from({ length: segs }, (_, i) => {
         const col = i < passN ? p.green : i < passN + failN ? p.red : alpha(t.foreground, "12");
-        return div().flex_1().h(6).rounded(2).bg(col);
+        return div().flex_1().h(5).rounded(2).bg(col);
       }));
   }
 
   renderRingGauge(passed, failed, total, t, cx) {
     const p = pal(t);
+    const zh = _frameLang === "zh";
     const hasRun = passed > 0 || failed > 0;
-    const frac = total > 0 && hasRun ? (passed / total) : 0.28;
+    const frac = total > 0 && hasRun ? (passed / total) : (total > 0 ? 1 : 0.25);
     const ringCol = failed > 0 ? p.red : passed > 0 && passed === total ? p.green : passed > 0 ? p.amber : p.cyan;
-    const label = total === 0 ? "OK" : hasRun ? `${passed}/${total}` : `${total}`;
+    const topText = total === 0 ? "OK" : hasRun ? `${passed}/${total}` : `${total}`;
+    const subText = total === 0 ? "" : (zh ? "门禁" : "GATES");
     return div()
       .id("hero-ring")
-      .size(44)
+      .size(52)
       .flex_none()
       .relative()
       .cursor_pointer()
       .on_click((_e, cx) => this.runAllGates(cx))
-      .child(pathLayer(PATH_RING_TRACK, alpha(t.foreground, "14")))
-      .child(pathLayer(buildRingArc(frac), hasRun ? ringCol : alpha(ringCol, "55")))
+      // Perfect concentric background ring (100% percentage coordinates -> mathematically circular at every DPI!)
+      .child(pathLayer(PATH_RING_FULL, alpha(t.foreground, "16")))
+      // Active progress arc (glowing semantic color when run; soft standby accent ring when unverified)
+      .child(pathLayer(hasRun ? buildRingArc(frac) : PATH_RING_FULL, hasRun ? ringCol : alpha(ringCol, "38")))
       .child(
-        div()
+        v_flex()
           .absolute()
           .inset_0()
-          .flex()
           .items_center()
           .justify_center()
-          .text_size(11)
-          .font_semibold()
-          .text_color(hasRun ? ringCol : t.foreground)
-          .child(label)
+          .child(div().text_size(12).font_semibold().text_color(hasRun ? ringCol : t.foreground).child(topText))
+          .when(Boolean(subText), (el) => el.child(div().text_size(11).text_color(t.dim).child(subText)))
       );
   }
 
@@ -1668,7 +1686,7 @@ export default class CaliperDeck extends View {
         .border_1()
         .border_color(alpha(p.cyan, "45"))
         .gap(8)
-        .child(gradientLayer(135, alpha(p.cyan, "22"), alpha(t.surface, "00")))
+        .child(cardTint(p.cyan, "12", 12))
         .child(
           h_flex()
             .items_center()
@@ -1726,7 +1744,7 @@ export default class CaliperDeck extends View {
           .border_1()
           .border_color(alpha(t.foreground, "14"))
           .items_center()
-          .child(gradientLayer(135, alpha(heroCol, "1E"), alpha(t.surface, "00")))
+          .child(cardTint(heroCol, "0E", 12))
           .child(this.renderRingGauge(passed, failed, this.gates.length, t, cx))
           .child(
             v_flex()
@@ -1780,7 +1798,7 @@ export default class CaliperDeck extends View {
               .hover((el) => el.border_color(alpha(guardCol, "80")))
               .on_click((_e, cx) => { if (riskFiles.length > 0) { this.riskExpanded = !this.riskExpanded; cx.notify(); } })
               .justify_between()
-              .child(gradientLayer(145, alpha(guardCol, "1A"), alpha(t.surface, "00")))
+              .child(cardTint(guardCol, "0E", 10))
               .child(
                 h_flex()
                   .items_center()
@@ -1814,7 +1832,7 @@ export default class CaliperDeck extends View {
               .hover((el) => el.border_color(alpha(pipeCol, "75")))
               .on_click((_e, cx) => { if (!this.customStages) this.initCustomPipelineFile(cx); })
               .justify_between()
-              .child(gradientLayer(145, alpha(pipeCol, "1A"), alpha(t.surface, "00")))
+              .child(cardTint(pipeCol, "0E", 10))
               .child(
                 h_flex()
                   .items_center()
@@ -1857,7 +1875,7 @@ export default class CaliperDeck extends View {
       .bg(t.surface)
       .border_1()
       .border_color(alpha(t.foreground, "14"))
-      .child(gradientLayer(160, alpha(activeCol, "14"), alpha(t.surface, "00")))
+      .child(cardTint(activeCol, "0A", 12))
       .child(
         h_flex()
           .items_center()
@@ -1891,7 +1909,7 @@ export default class CaliperDeck extends View {
               .hover((el) => el.border_color(alpha(rc, "80")))
               .on_click((_e, cx) => { this.selectedRole = r.id; cx.notify(); })
               .on_mouse_down("right", (_e, cx) => this.openTemplatePreview(r.tpl, cx))
-              .when(selected, (el) => el.child(gradientLayer(155, alpha(rc, "2C"), alpha(t.background, "00"))))
+              .when(selected, (el) => el.child(cardTint(rc, "18", 10)))
               .child(
                 div()
                   .size(26)
@@ -1954,7 +1972,13 @@ export default class CaliperDeck extends View {
     const activeRole = LAUNCH_ROLES.find((r) => r.id === this.selectedRole) || LAUNCH_ROLES[0];
     const activeCol = roleColor(activeRole.id, t);
     const { workers } = ws;
+    const hasWorkers = workers.length > 0;
     const doneCount = workers.filter((w) => this.isCleanableWorker(w)).length;
+    const cycleRole = (_e, cx) => {
+      const idx = LAUNCH_ROLES.findIndex((r) => r.id === this.selectedRole);
+      this.selectedRole = LAUNCH_ROLES[(idx + 1) % LAUNCH_ROLES.length].id;
+      cx.notify();
+    };
 
     return v_flex()
       .w_full()
@@ -1965,7 +1989,7 @@ export default class CaliperDeck extends View {
       .bg(t.chrome)
       .border_t(1)
       .border_color(alpha(t.foreground, "12"))
-      // Floating Luminous Command Composer Island (anchored at bottom like Cursor / Warp / Raycast!)
+      // Floating Luminous Command Composer Island (cleanly de-duplicated: shows active role pill when Blueprint is visible, or 4 compact selectors when DAG is live)
       .child(
         v_flex()
           .relative()
@@ -1975,37 +1999,60 @@ export default class CaliperDeck extends View {
           .bg(t.surface)
           .border_1()
           .border_color(this.typing ? alpha(activeCol, "95") : alpha(activeCol, "38"))
-          .child(gradientLayer(155, alpha(activeCol, "18"), alpha(t.surface, "00")))
-          // Top Mode & Role Selector Strip
+          .child(cardTint(activeCol, "0E", 12))
+          // Top Mode & Active Role Header (spacious, never collides with mode toggle!)
           .child(
             h_flex()
-              .px(8)
+              .px(9)
               .pt(7)
               .pb(5)
               .items_center()
               .justify_between()
-              .gap(4)
-              .child(
-                h_flex()
-                  .gap(3)
-                  .children(LAUNCH_ROLES.map((r) => {
-                    const rc = roleColor(r.id, t);
-                    const on = this.selectedRole === r.id;
-                    return h_flex()
-                      .id(`launch-${r.id}`)
-                      .px(6)
-                      .py(3)
-                      .gap(4)
-                      .rounded(6)
-                      .cursor_pointer()
-                      .items_center()
-                      .when(on, (el) => el.bg(alpha(rc, "26")))
-                      .hover((el) => el.bg(alpha(rc, on ? "30" : "18")))
-                      .on_click((_e, cx) => { this.selectedRole = r.id; cx.notify(); })
-                      .on_mouse_down("right", (_e, cx) => this.openTemplatePreview(r.tpl, cx))
-                      .child(div().size(5).rounded(3).bg(rc))
-                      .child(div().text_size(11).font_medium().text_color(on ? t.foreground : t.muted).child(lang === "zh" ? r.zh : r.en));
-                  }))
+              .gap(6)
+              .when(!hasWorkers, (el) =>
+                el.child(
+                  h_flex()
+                    .id("active-role-cycle")
+                    .px(7)
+                    .py(3)
+                    .gap(5)
+                    .rounded(6)
+                    .cursor_pointer()
+                    .items_center()
+                    .bg(alpha(activeCol, "22"))
+                    .border_1()
+                    .border_color(alpha(activeCol, "55"))
+                    .hover((b) => b.bg(alpha(activeCol, "32")))
+                    .on_click(cycleRole)
+                    .on_mouse_down("right", (_e, cx) => this.openTemplatePreview(activeRole.tpl, cx))
+                    .child(uiIcon(activeRole.icon, 11, activeCol))
+                    .child(div().text_size(11).font_semibold().text_color(activeCol).child(lang === "zh" ? activeRole.zh : activeRole.en))
+                    .child(div().text_size(11).text_color(alpha(activeCol, "99")).child("· " + activeRole.tpl))
+                )
+              )
+              .when(hasWorkers, (el) =>
+                el.child(
+                  h_flex()
+                    .gap(2)
+                    .children(LAUNCH_ROLES.map((r) => {
+                      const rc = roleColor(r.id, t);
+                      const on = this.selectedRole === r.id;
+                      return h_flex()
+                        .id(`launch-${r.id}`)
+                        .px(5)
+                        .py(3)
+                        .gap(4)
+                        .rounded(6)
+                        .cursor_pointer()
+                        .items_center()
+                        .when(on, (b) => b.bg(alpha(rc, "26")))
+                        .hover((b) => b.bg(alpha(rc, on ? "30" : "18")))
+                        .on_click((_e, cx) => { this.selectedRole = r.id; cx.notify(); })
+                        .on_mouse_down("right", (_e, cx) => this.openTemplatePreview(r.tpl, cx))
+                        .child(div().size(5).rounded(3).bg(rc))
+                        .child(div().text_size(11).font_medium().text_color(on ? t.foreground : t.muted).child(lang === "zh" ? r.zh : r.en));
+                    }))
+                )
               )
               .child(
                 h_flex()
@@ -2017,7 +2064,7 @@ export default class CaliperDeck extends View {
                   .child(
                     div()
                       .id("dm-lead")
-                      .px(5)
+                      .px(6)
                       .py(2)
                       .rounded(4)
                       .cursor_pointer()
@@ -2031,7 +2078,7 @@ export default class CaliperDeck extends View {
                   .child(
                     div()
                       .id("dm-direct")
-                      .px(5)
+                      .px(6)
                       .py(2)
                       .rounded(4)
                       .cursor_pointer()
@@ -2214,7 +2261,7 @@ export default class CaliperDeck extends View {
         .border_1()
         .border_color(isBlocked ? alpha(p.red, "85") : isWorking ? alpha(branchCol, "65") : alpha(t.border, "95"))
         .hover((el) => el.border_color(isWorking || isBlocked ? alpha(branchCol, "B0") : t.muted))
-        .when(isWorking || isBlocked, (el) => el.child(gradientLayer(145, alpha(isBlocked ? p.red : branchCol, "1E"), alpha(t.surface, "00"))))
+        .when(isWorking || isBlocked, (el) => el.child(cardTint(isBlocked ? p.red : branchCol, "12", 10)))
         .child(
           h_flex()
             .id(`wkh-${w.address}`)
@@ -2276,7 +2323,7 @@ export default class CaliperDeck extends View {
       .border_1()
       .border_color(isBlocked ? alpha(p.red, "85") : isWorking ? alpha(branchCol, "60") : alpha(t.border, "95"))
       .hover((el) => el.border_color(isWorking || isBlocked ? alpha(branchCol, "B0") : t.muted))
-      .when(isWorking || isBlocked, (el) => el.child(gradientLayer(135, alpha(isBlocked ? p.red : branchCol, "1C"), alpha(t.surface, "00"))))
+      .when(isWorking || isBlocked, (el) => el.child(cardTint(isBlocked ? p.red : branchCol, "12", 10)))
       .child(
         h_flex()
           .id(`wkh-${w.address}`)
@@ -2381,7 +2428,7 @@ export default class CaliperDeck extends View {
           .right(0)
           .top(0)
           .h(120)
-          .child(gradientLayer(180, alpha(heroCol, "12"), alpha(t.background, "00")))
+          .child(pathLayer(PATH_RECT, Background.linear_gradient(180, alpha(heroCol, "12"), alpha(t.background, "00"))))
       )
       .child(
         v_flex()
@@ -2473,7 +2520,7 @@ export default class CaliperDeck extends View {
                       .items_center()
                       .justify_between()
                       .gap(8)
-                      .when(rootLayer.live, (r) => r.child(gradientLayer(90, alpha(rootColor, "1E"), alpha(t.surface, "00"))))
+                      .when(rootLayer.live, (r) => r.child(cardTint(rootColor, "12", 12)))
                       .child(
                         h_flex()
                           .min_w(0)
@@ -2570,7 +2617,7 @@ export default class CaliperDeck extends View {
                   .border_1()
                   .border_color(failed > 0 ? alpha(pal(t).red, "45") : passed > 0 && passed === this.gates.length ? alpha(pal(t).green, "45") : alpha(t.foreground, "14"))
                   .gap(9)
-                  .when(passed > 0 || failed > 0, (el) => el.child(gradientLayer(150, alpha(failed > 0 ? pal(t).red : pal(t).green, "16"), alpha(t.surface, "00"))))
+                  .when(passed > 0 || failed > 0, (el) => el.child(cardTint(failed > 0 ? pal(t).red : pal(t).green, "0C", 12)))
                   .child(
                     h_flex()
                       .items_center()
@@ -2656,7 +2703,7 @@ export default class CaliperDeck extends View {
                 .border_1()
                 .border_color(alpha(rCol, "48"))
                 .gap(7)
-                .child(gradientLayer(135, alpha(rCol, "18"), alpha(t.surface, "00")))
+                .child(cardTint(rCol, "0E", 12))
                 .child(
                   h_flex()
                     .items_center()
