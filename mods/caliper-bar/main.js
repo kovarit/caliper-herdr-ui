@@ -193,7 +193,7 @@ export default class CaliperBar extends View {
       // 2. Center: Precision Graduated Vernier Caliper Stage Scale (dead-center over main dialog!)
       .child(
         v_flex()
-          .w(380)
+          .w(420)
           .flex_none()
           .gap(2)
           .on_size_change((sz) => { if (sz?.width > 80) this.scaleWidth = Math.round(sz.width); })
@@ -211,6 +211,8 @@ export default class CaliperBar extends View {
                 return h_flex()
                   .id(`bar-st-${st.id}`)
                   .flex_1()
+                  .min_w(0)
+                  .px(4)
                   .gap(4)
                   .py(2)
                   .items_center()
@@ -226,7 +228,7 @@ export default class CaliperBar extends View {
                   .when(isDone, (el) => el.child(uiIcon("check", 10, t.done)))
                   .when(isBlocked, (el) => el.child(div().size(6).rounded(3).bg(t.blocked).loop("opacity", { from: 0.2, to: 1, period: 550 })))
                   .when(st.state === "idle", (el) => el.child(uiIcon(st.icon || "terminal", 11, t.dim)))
-                  .child(div().text_size(fs(11.5)).font_medium().text_color(isWorking || isBlocked || isDone ? t.foreground : t.dim).child(label))
+                  .child(div().min_w(0).truncate().text_size(fs(11.5)).font_medium().text_color(isWorking || isBlocked || isDone ? t.foreground : t.dim).child(label))
                   .when((st.count || 0) > 0 && isWorking, (el) =>
                     el.child(div().px(4).rounded(99).bg(alpha(col, "28")).text_size(fs(9.5)).font_semibold().text_color(col).child(String(st.count)))
                   );

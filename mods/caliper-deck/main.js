@@ -304,6 +304,7 @@ function parseAgentsMd(text) {
   const highRisk = [];
   if (!text) return { gates, highRisk };
 
+  const NON_CMD_LABELS = /^(target\s*mcu|board|package|hardware\s*docs|docs\s*baseline|目标芯片|硬件文档|板卡)/i;
   const lines = text.split(/\r?\n/);
   let section = "";
   for (const rawLine of lines) {
@@ -321,11 +322,17 @@ function parseAgentsMd(text) {
     }
 
     if (section === "gates" && line.startsWith("-")) {
-      const m = line.match(/^-\s*([^:`]+?)\s*:\s*`([^`]+)`/);
+      const m = line.match(/^-\s*([^:：`]+?)\s*[:：]\s*`([^`]+)`/);
       if (m) {
-        const label = m[1].trim();
+        const label = m[1].replace(/\*\*/g, "").trim();
         const cmd = m[2].trim();
-        if (cmd && !cmd.includes("Parser::ParseFile")) {
+        if (
+          label &&
+          cmd &&
+          !NON_CMD_LABELS.test(label) &&
+          !cmd.includes("Parser::ParseFile") &&
+          !/^<[^>]+>$/.test(cmd)
+        ) {
           gates.push({ id: `gate-${gates.length}`, label, cmd });
         }
       }
@@ -479,7 +486,14 @@ export default class CaliperDeck extends View {
         const changed = await pending;
         if (this.watch !== state || !changed?.length) break;
         if (window()?.visible !== false) {
+          const normChanged = changed.map((p) => String(p).replace(/\\/g, "/").toLowerCase());
+          const normRoot = cwd.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+          const rootBatch = normChanged.some((p) => p.replace(/\/+$/, "") === normRoot);
+          const touchedAgents = rootBatch || normChanged.some((p) => p.endsWith("/agents.md"));
+          const touchedPipe = rootBatch || normChanged.some((p) => p.endsWith("/.caliper/pipeline.json") || p.endsWith("/.caliper"));
           await this.refreshGit(cwd, null);
+          if (touchedAgents) await this.refreshAgentsMd(cwd, null);
+          if (touchedPipe) await this.refreshCustomPipeline(cwd, null);
           await this.refreshRunContract(cwd, null);
           await this.refreshBriefs(cwd, null);
           this.publishSharedState();
@@ -495,8 +509,18 @@ export default class CaliperDeck extends View {
     const changedRepo = cwd !== this.lastCwd;
     this.lastCwd = cwd;
     if (changedRepo) {
+      this.gitFiles = [];
+      this.gitBranch = "";
+      this.gitHead = "";
+      this.gitDiffStat = "";
+      this.hasAgentsMd = false;
+      this.gates = [];
+      this.highRiskPaths = [];
+      this.customStages = null;
+      this.runContract = null;
       this.gateResults = {};
       this.expandedGate = null;
+      this.recentBriefs = [];
       this.startWatch(cwd, on, cx);
     }
     cx.spawn(async (cx) => {
@@ -1894,6 +1918,10 @@ export default class CaliperDeck extends View {
 
   render(cx) {
     const t = theme();
+    const { cwd } = activeContext();
+    if (!checking() && cwd && cwd !== this.lastCwd) {
+      this.syncRepo(cx, true);
+    }
     return v_flex()
       .size_full()
       .bg(t.background)
