@@ -18,6 +18,7 @@ const SLIDE_MOTION = { duration: 240, easing: "ease-out" };
 const PATH_RECT = PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
 const PATH_TRUNK_FULL = PathBuilder.stroke(1.75).move_to(12, "0%").line_to(12, "100%").build();
 const PATH_TRUNK_GLOW = PathBuilder.stroke(6).move_to(12, "0%").line_to(12, "100%").build();
+const PATH_TRUNK_LOWER = PathBuilder.stroke(1.75).move_to(12, "14%").line_to(12, "100%").build();
 const PATH_CURVE_CORE = PathBuilder.stroke(1.75).move_to(12, "0%").line_to(12, "22%").cubic_bezier_to(28, "50%", 12, "48%", 18, "50%").build();
 const PATH_CURVE_GLOW = PathBuilder.stroke(6).move_to(12, "0%").line_to(12, "22%").cubic_bezier_to(28, "50%", 12, "48%", 18, "50%").build();
 const PATH_TURN_CORE = PathBuilder.stroke(1.75).move_to(12, "22%").cubic_bezier_to(28, "50%", 12, "48%", 18, "50%").build();
@@ -1923,13 +1924,17 @@ export default class CaliperDeck extends View {
 
                   const isLive = isWorking || isBlocked;
                   const trunkContLive = !isLast && idx < lastLiveIdx;
-                  const trunkContDone = !isLast && !trunkContLive && idx < lastDoneIdx;
-                  const curveCol = isLive ? alpha(branchCol, "CC") : alpha(p.green, "65");
+                  const calmWire = alpha(p.green, "65");
+                  // Smooth horizontal gradient welds the vertical spine color seamlessly into each branch's own stage color
+                  const branchCoreBg = isLive
+                    ? Background.linear_gradient(90, alpha(activeBusCol, "CC"), alpha(branchCol, "EE"))
+                    : calmWire;
+                  const branchGlowBg = Background.linear_gradient(90, alpha(activeBusCol, "24"), alpha(branchCol, "2A"));
 
                   return h_flex()
                     .id(`wtree-${w.address}`)
                     .items_stretch()
-                    // Seamless Continuous Optical-Fiber Bezier Gutter (zero hard glow chop, zero double-alpha seam!)
+                    // Seamless Continuous Optical-Fiber Bezier Gutter (exact tangent weld at y=22%, zero gap, zero hard color snap!)
                     .child(
                       div()
                         .w(28)
@@ -1940,11 +1945,11 @@ export default class CaliperDeck extends View {
                           g
                             .child(div().absolute().inset_0().child(pathLayer(PATH_TRUNK_GLOW, alpha(activeBusCol, "24"))))
                             .child(div().absolute().inset_0().child(pathLayer(PATH_TRUNK_FULL, alpha(activeBusCol, "CC"))))
-                            // Smooth branch turn peeling off at y=22% (no double-stacked glow on 0%..22%!)
+                            // Branch peels smoothly off the vertical spine at exact tangent point (12, 22%) and gradient-morphs to branchCol
                             .when(isLive, (b) =>
-                              b.child(div().absolute().left(0).right(0).top(0).bottom(7).child(pathLayer(PATH_TURN_GLOW, alpha(branchCol, "24"))))
+                              b.child(div().absolute().left(0).right(0).top(0).bottom(7).child(pathLayer(PATH_TURN_GLOW, branchGlowBg)))
                             )
-                            .child(div().absolute().left(0).right(0).top(0).bottom(7).child(pathLayer(PATH_TURN_CORE, curveCol)))
+                            .child(div().absolute().left(0).right(0).top(0).bottom(7).child(pathLayer(PATH_TURN_CORE, branchCoreBg)))
                             // Clipped energy spark riding inside the vertical 2px core
                             .when(effectsOn, (b) =>
                               b.child(
@@ -1959,22 +1964,22 @@ export default class CaliperDeck extends View {
                               )
                             )
                         )
-                        // Case B: This is the LAST live branch — continuous spine enters at y=0% and sweeps smoothly into card center
+                        // Case B: This is the LAST live branch — continuous spine enters at y=0%, welds tangent at y=22% to any calm rows below, and curves smoothly into card center
                         .when(!trunkContLive && isLive, (g) =>
                           g
-                            .when(!isLast && trunkContDone, (b) =>
-                              b.child(div().absolute().left(0).right(0).top("50%").bottom(0).child(pathLayer(PATH_TRUNK_FULL, alpha(p.green, "50"))))
+                            .when(!isLast, (b) =>
+                              b.child(div().absolute().inset_0().child(pathLayer(PATH_TRUNK_LOWER, calmWire)))
                             )
-                            .child(div().absolute().left(0).right(0).top(0).bottom(isLast ? 0 : 7).child(pathLayer(PATH_CURVE_GLOW, alpha(branchCol, "24"))))
-                            .child(div().absolute().left(0).right(0).top(0).bottom(isLast ? 0 : 7).child(pathLayer(PATH_CURVE_CORE, curveCol)))
+                            .child(div().absolute().left(0).right(0).top(0).bottom(isLast ? 0 : 7).child(pathLayer(PATH_CURVE_GLOW, branchGlowBg)))
+                            .child(div().absolute().left(0).right(0).top(0).bottom(isLast ? 0 : 7).child(pathLayer(PATH_CURVE_CORE, branchCoreBg)))
                         )
-                        // Case C: Calm completed branch below all live branches
+                        // Case C: Calm completed branch below all live branches (unbroken vertical + tangent curve)
                         .when(!trunkContLive && !isLive, (g) =>
                           g
                             .when(!isLast, (b) =>
-                              b.child(div().absolute().inset_0().child(pathLayer(PATH_TRUNK_FULL, alpha(p.green, "50"))))
+                              b.child(div().absolute().inset_0().child(pathLayer(PATH_TRUNK_FULL, calmWire)))
                             )
-                            .child(div().absolute().left(0).right(0).top(0).bottom(isLast ? 0 : 7).child(pathLayer(isLast ? PATH_CURVE_CORE : PATH_TURN_CORE, curveCol)))
+                            .child(div().absolute().left(0).right(0).top(0).bottom(isLast ? 0 : 7).child(pathLayer(isLast ? PATH_CURVE_CORE : PATH_TURN_CORE, calmWire)))
                         )
                     )
                     // Refined Border-Light Linear-Style Worker Card (click header to peek; ghost action footer!)
