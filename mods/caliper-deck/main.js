@@ -1,12 +1,12 @@
-// Caliper Deck — Native GPUI Visual Cockpit for Herdr.
-// Features: Global ui_font_size sync, translucent tinted glass badges, native Lucide SVG icons,
-// dual-beam vertical signal-flow bus, visual gate health bar, graphical handoff view, and bilingual (zh/en) support.
+// Caliper Mission Cockpit — Precision Instrument Panel for Herdr (Direction A + B).
+// Modules: Task Contract (<git-dir>/caliper-run.json + repo readiness LEDs), Interactive Quick Dispatch (hc run),
+// Live Worker Matrix + Studio Grid tiling, Hardware LED Gate Matrix & Smart Risk Guard, Graphical Handoff.
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import {
   spaces, panes, terminals, focused, home, settings,
-  theme, run, hc, exec, readTextFile, watchFolder,
+  theme, run, hc, exec, readTextFile, writeTextFile, watchFolder,
   shared, setShared, notify, playSound, openOverlay,
   window, checking, nextCommand, layoutOptions,
 } from "herdr";
@@ -14,7 +14,6 @@ import {
 const CHROME_ICON = (name) => `mods/workspace-chrome/${name}.svg`;
 const SLIDE_MOTION = { duration: 240, easing: "ease-out" };
 
-// Safe hex alpha helper (#rrggbb + "22" -> #rrggbb22)
 function alpha(hex, aa) {
   if (typeof hex !== "string" || !hex.startsWith("#")) return hex;
   if (hex.length === 7) return `${hex}${aa}`;
@@ -22,7 +21,6 @@ function alpha(hex, aa) {
   return hex;
 }
 
-// Synchronize logical font sizes with Herdr's global ui_font_size (native base = 13px)
 function uiScale() {
   const s = settings() || {};
   const zoom = Number(s.zoom) || 1;
@@ -56,93 +54,60 @@ function renderProgramIcon(program, tplFallback, size, color) {
     : image(path).w(sz).h(sz).flex_none();
 }
 
-const STAGES = [
-  {
-    id: "search",
-    icon: "search",
-    tpl: "codex-search",
-    tier: "low",
-    title: { zh: "调研与预查", en: "Search & Recon" },
-    desc: { zh: "只读扫库 · 调用链与爆炸半径", en: "Read-only scan & blast radius" },
-  },
-  {
-    id: "arch",
-    icon: "layers",
-    tpl: "codex-arch",
-    tier: "high",
-    title: { zh: "架构挑刺", en: "Arch Critique" },
-    desc: { zh: "冻结前 3 问挑刺 · 防过度设计", en: "Pre-freeze 3-question critique" },
-  },
-  {
-    id: "impl",
-    icon: "terminal",
-    tpl: "codex-impl",
-    tier: "medium",
-    title: { zh: "并行施工", en: "Scoped Impl" },
-    desc: { zh: "白名单隔离改码 · 自闭环编译", en: "Whitelist edits & test loop" },
-  },
-  {
-    id: "review",
-    icon: "git-compare",
-    tpl: "codex-review",
-    tier: "medium",
-    title: { zh: "净室审查", en: "Clean Review" },
-    desc: { zh: "独立只读扫 diff · 仅报 P0/P1", en: "Fresh read-only P0/P1 review" },
-  },
-  {
-    id: "gate",
-    icon: "circle-check",
-    tpl: null,
-    tier: "verify",
-    title: { zh: "客观门禁", en: "Objective Gate" },
-    desc: { zh: "现场实跑构建单测 · 核验退出码", en: "Live build/test exit-code gate" },
-  },
+const DEFAULT_STAGES = [
+  { id: "search", icon: "search",       tpl: "codex-search", tier: "low",    title: { zh: "调研", en: "Recon" } },
+  { id: "arch",   icon: "layers",       tpl: "codex-arch",   tier: "high",   title: { zh: "挑刺", en: "Arch" } },
+  { id: "impl",   icon: "terminal",     tpl: "codex-impl",   tier: "medium", title: { zh: "施工", en: "Impl" } },
+  { id: "review", icon: "git-compare",  tpl: "codex-review", tier: "medium", title: { zh: "审查", en: "Review" } },
+  { id: "gate",   icon: "circle-check", tpl: null,           tier: "verify", title: { zh: "门禁", en: "Gate" } },
+];
+
+const LAUNCH_ROLES = [
+  { id: "search", tpl: "codex-search", tier: "low",    zh: "调研", en: "Search" },
+  { id: "arch",   tpl: "codex-arch",   tier: "high",   zh: "挑刺", en: "Arch" },
+  { id: "impl",   tpl: "codex-impl",   tier: "medium", zh: "施工", en: "Impl" },
+  { id: "review", tpl: "codex-review", tier: "medium", zh: "审查", en: "Review" },
 ];
 
 const I18N = {
   zh: {
-    workspace: "工作区",
-    langBtn: "EN",
-    tabPipeline: "流水线",
-    tabGates: (n) => `门禁 (${n})`,
+    tabCockpit: "控制台",
     tabHandoff: "交接",
-    coordinator: "主控",
-    noActiveTerm: "未连接",
-    noGitRepo: "非 Git 仓库",
-    activeWorkers: (n) => `${n} 活跃`,
-    idleState: "待命",
-    workingState: "运行中",
-    doneState: "已完成",
-    blockedState: "阻塞",
-    openGates: "门禁",
-    arenaSplit: "双窗对比",
-    stuckWarn: "疑似卡在 idle (turn 0)，建议窥屏检查",
+    contractTitle: "任务契约",
+    readinessTitle: "仓库装配状态",
+    agentsReady: "AGENTS.md",
+    pipelineReady: "自定义流水线",
+    defaultPipe: "默认 5 步",
+    customPipe: "已加载",
+    missing: "未配置",
+    initPipeBtn: "生成 pipeline.json",
     whitelist: "白名单",
+    dispatchTitle: "快捷派单",
+    dispatchPlaceholder: "输入任务简述，点下方角色直接派发...",
+    dispatchEmptyHint: "请先输入任务简述再派发",
+    dispatchedTitle: "已派发子窗",
+    workersTitle: (n) => `活跃子窗 (${n})`,
+    tileGrid: "平铺网格",
+    parkAll: "收起分屏",
+    idleWorkers: "当前无活跃子窗 · 可在上方直接派单",
+    stuckWarn: "疑似卡在 idle (turn 0)，建议窥屏",
     peek: "窥屏",
     split: "分屏",
     brief: "简报",
     stop: "中断",
     clean: "清理",
-    runGates: "实跑门禁",
-    cleanDone: (n) => `清理 (${n})`,
-    handoff: "交接",
-    gatesHealth: "门禁健康度",
-    gatesTitle: "客观验收门禁",
-    runAll: "全部实跑门禁",
+    gatesTitle: "门禁灯阵",
+    runAll: "实跑门禁",
     running: "运行中...",
-    noGatesHint: "当前目录的 AGENTS.md 未解析到门禁命令。",
-    unverified: "未验证",
-    gateRunning: "运行中",
+    unverified: "未验",
     run: "运行",
-    mPass: "通过",
-    mFail: "失败",
-    mUnver: "未验",
-    riskGuardTitle: (n) => `风险与隔离护栏 (${n})`,
-    riskGuardClean: "无高危命中、无越界改动、无漏审新文件",
+    noGates: "当前仓库 AGENTS.md 未配置客观门禁命令",
+    riskClean: "护栏正常 · 无高危命中 / 无越界 / 无漏审新文件",
     untrackedWarn: (n) => `${n} 个未跟踪新文件需 git add -N 才能进入净室 diff`,
     highRisk: "高危",
     outScope: "越界",
     untrackedTag: "新建",
+    cleanDone: (n) => `清理 (${n})`,
     handoffSummaryTitle: "当前现场概览",
     handoffBranch: "分支",
     handoffDiff: "变更",
@@ -170,53 +135,46 @@ const I18N = {
     copiedTitle: "快照已复制",
     copiedBody: "可直接粘贴到新主控窗接续工作。",
     tplNotFound: (name) => `未找到模板文件：${name}.md`,
-    activityTitle: "执行时间线",
-    activityEmpty: "点击「实跑门禁」或派发子窗后，此处显示脉冲状态条与耗时泳道图",
-    customPipeline: "项目定制",
+    pipeCreated: "已生成 .caliper/pipeline.json",
   },
   en: {
-    workspace: "Workspace",
-    langBtn: "中文",
-    tabPipeline: "Pipeline",
-    tabGates: (n) => `Gates (${n})`,
+    tabCockpit: "Cockpit",
     tabHandoff: "Handoff",
-    coordinator: "Lead",
-    noActiveTerm: "No terminal",
-    noGitRepo: "No git repo",
-    activeWorkers: (n) => `${n} live`,
-    idleState: "Idle",
-    workingState: "Running",
-    doneState: "Done",
-    blockedState: "Blocked",
-    openGates: "Gates",
-    arenaSplit: "Arena Split",
-    stuckWarn: "Possible [STUCK] at idle (turn 0) - peek to check",
+    contractTitle: "TASK CONTRACT",
+    readinessTitle: "REPO READINESS",
+    agentsReady: "AGENTS.md",
+    pipelineReady: "Custom Pipeline",
+    defaultPipe: "Default 5-Step",
+    customPipe: "Loaded",
+    missing: "Missing",
+    initPipeBtn: "Init pipeline.json",
     whitelist: "Whitelist",
+    dispatchTitle: "QUICK DISPATCH",
+    dispatchPlaceholder: "Describe a task and click a role to spawn...",
+    dispatchEmptyHint: "Enter a task prompt first",
+    dispatchedTitle: "Worker Spawned",
+    workersTitle: (n) => `LIVE WORKERS (${n})`,
+    tileGrid: "Tile Grid",
+    parkAll: "Park Splits",
+    idleWorkers: "No active workers · dispatch from above",
+    stuckWarn: "Possible [STUCK] at idle (turn 0) - peek",
     peek: "Peek",
     split: "Split",
     brief: "Brief",
     stop: "Stop",
     clean: "Clean",
-    runGates: "Run Gates",
-    cleanDone: (n) => `Clean (${n})`,
-    handoff: "Handoff",
-    gatesHealth: "GATE HEALTH",
-    gatesTitle: "OBJECTIVE GATES",
-    runAll: "Run All Gates",
+    gatesTitle: "GATE LED MATRIX",
+    runAll: "Run Gates",
     running: "Running...",
-    noGatesHint: "No gates parsed from AGENTS.md in current folder.",
-    unverified: "Unverified",
-    gateRunning: "Running",
+    unverified: "Pending",
     run: "Run",
-    mPass: "Pass",
-    mFail: "Fail",
-    mUnver: "Pending",
-    riskGuardTitle: (n) => `RISK & SCOPE GUARD (${n})`,
-    riskGuardClean: "No high-risk hits, out-of-scope edits, or untracked files",
+    noGates: "No objective gates parsed from AGENTS.md",
+    riskClean: "Guard clear · no high-risk / out-of-scope / untracked hits",
     untrackedWarn: (n) => `${n} untracked file(s) need git add -N for clean-room diff`,
     highRisk: "HIGH-RISK",
     outScope: "OUT-SCOPE",
     untrackedTag: "NEW",
+    cleanDone: (n) => `Clean (${n})`,
     handoffSummaryTitle: "LIVE CONTEXT",
     handoffBranch: "Branch",
     handoffDiff: "Dirty",
@@ -244,9 +202,7 @@ const I18N = {
     copiedTitle: "Snapshot Copied",
     copiedBody: "Paste directly into a fresh coordinator tab.",
     tplNotFound: (name) => `Template not found: ${name}.md`,
-    activityTitle: "EXECUTION TELEMETRY",
-    activityEmpty: "Run gates or spawn a worker to see pulse strip & duration bars",
-    customPipeline: "Custom",
+    pipeCreated: "Created .caliper/pipeline.json",
   },
 };
 
@@ -258,10 +214,6 @@ const GIT_READ = [
 
 function currentLang() {
   return shared("caliper.lang") === "en" ? "en" : "zh";
-}
-
-function toggleLang() {
-  setShared("caliper.lang", currentLang() === "zh" ? "en" : "zh");
 }
 
 function activeContext() {
@@ -321,8 +273,7 @@ function roleColor(role, t) {
   if (role === "arch") return t.ansi5 || t.accent;
   if (role === "impl") return t.working;
   if (role === "review") return t.done;
-  if (role === "gate") return t.accent;
-  return t.muted;
+  return t.accent;
 }
 
 function matchPathPattern(filePath, pattern) {
@@ -379,6 +330,23 @@ function parseAgentsMd(text) {
   return { gates, highRisk };
 }
 
+function normalizeCustomStages(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || !item.id) continue;
+    const titleObj = typeof item.title === "string" ? { zh: item.title, en: item.title } : { zh: item.title?.zh || item.id, en: item.title?.en || item.title?.zh || item.id };
+    out.push({
+      id: String(item.id).toLowerCase(),
+      icon: item.icon || "terminal",
+      tpl: item.tpl || null,
+      tier: item.tier || "medium",
+      title: titleObj,
+    });
+  }
+  return out.length > 0 ? out : null;
+}
+
 function splitCommand(cmdStr) {
   const parts = [];
   let cur = "";
@@ -400,46 +368,32 @@ function splitCommand(cmdStr) {
   return parts;
 }
 
-function fmtDuration(ms) {
-  if (!ms || ms < 0) return "";
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  const sec = ms / 1000;
-  if (sec < 60) return `${sec.toFixed(sec < 10 ? 1 : 0)}s`;
-  return `${Math.floor(sec / 60)}m${Math.round(sec % 60)}s`;
-}
-
-function normalizeCustomStages(raw) {
-  if (!Array.isArray(raw) || raw.length === 0) return null;
-  const out = [];
-  for (let i = 0; i < raw.length; i++) {
-    const item = raw[i];
-    if (!item || typeof item !== "object" || !item.id) continue;
-    const titleObj = typeof item.title === "string" ? { zh: item.title, en: item.title } : { zh: item.title?.zh || item.id, en: item.title?.en || item.title?.zh || item.id };
-    const descObj = typeof item.desc === "string" ? { zh: item.desc, en: item.desc } : { zh: item.desc?.zh || "", en: item.desc?.en || item.desc?.zh || "" };
-    out.push({
-      id: String(item.id).toLowerCase(),
-      icon: item.icon || "terminal",
-      tpl: item.tpl || null,
-      tier: item.tier || "medium",
-      title: titleObj,
-      desc: descObj,
-    });
-  }
-  return out.length > 0 ? out : null;
-}
-
 export default class CaliperDeck extends View {
   init(_props, cx) {
-    this.tab = "pipeline";
+    this.tab = "cockpit";
     this.handle = cx.focus_handle();
+    this.dispatchInput = InputState.new({ placeholder: I18N[currentLang()].dispatchPlaceholder });
+    this.dispatchText = "";
+    this.typing = false;
+    this.dispatching = false;
+    this.dispatchInput.on("change", (_e, cx) => {
+      this.dispatchText = this.dispatchInput.value();
+      cx.notify();
+    });
+    this.dispatchInput.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
+    this.dispatchInput.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
+    this.dispatchInput.on("submit", (_e, cx) => this.quickSpawn(LAUNCH_ROLES[0], cx));
+
     this.lastCwd = "";
     this.gitFiles = [];
     this.gitBranch = "";
     this.gitHead = "";
     this.gitDiffStat = "";
+    this.hasAgentsMd = false;
     this.gates = [];
     this.highRiskPaths = [];
     this.customStages = null;
+    this.runContract = null;
     this.gateResults = {};
     this.runningGates = false;
     this.expandedGate = null;
@@ -448,13 +402,6 @@ export default class CaliperDeck extends View {
     this.recentBriefs = [];
     this.alerted = new Set();
     this.watch = null;
-    try {
-      const saved = JSON.parse(localStorage.getItem("caliper.events.v1") || "[]");
-      this.events = Array.isArray(saved) ? saved.slice(0, 12) : [];
-    } catch {
-      this.events = [];
-    }
-    this.seenWorkers = new Map();
     this.barWidth = 330;
 
     if (checking()) return;
@@ -465,11 +412,11 @@ export default class CaliperDeck extends View {
         if (cmd === "focus") {
           this.handle.focus();
         } else if (cmd === "tab_pipeline") {
-          this.tab = "pipeline";
+          this.tab = "cockpit";
           run("layout.select", { stack: "panel-body", child: "caliper" });
           run("layout.show", { id: "panel" });
         } else if (cmd === "run_gates") {
-          this.tab = "gates";
+          this.tab = "cockpit";
           run("layout.select", { stack: "panel-body", child: "caliper" });
           run("layout.show", { id: "panel" });
           this.runAllGates(cx);
@@ -481,7 +428,7 @@ export default class CaliperDeck extends View {
           run("layout.show", { id: "panel" });
           this.refreshHandoff(cx);
         } else if (cmd === "toggle_lang") {
-          toggleLang();
+          setShared("caliper.lang", currentLang() === "zh" ? "en" : "zh");
         }
         cx.notify();
       }
@@ -489,13 +436,14 @@ export default class CaliperDeck extends View {
 
     this.syncRepo(cx, true);
 
-    cx.timer.every(4000, (cx) => {
+    cx.timer.every(3500, (cx) => {
       if (window()?.visible === false) return;
       this.checkAlerts();
       const { cwd } = activeContext();
       if (cwd && cwd !== this.lastCwd) {
         this.syncRepo(cx, true);
       } else {
+        this.publishSharedState();
         cx.notify();
       }
     });
@@ -504,6 +452,7 @@ export default class CaliperDeck extends View {
   async close() {
     this.watch?.cancel?.();
     this.watch = null;
+    try { this.dispatchInput?.release?.(); } catch {}
   }
 
   startWatch(cwd, on, cx) {
@@ -519,13 +468,15 @@ export default class CaliperDeck extends View {
         if (this.watch !== state || !changed?.length) break;
         if (window()?.visible !== false) {
           await this.refreshGit(cwd, null);
+          await this.refreshRunContract(cwd, null);
+          this.publishSharedState();
           cx.notify();
         }
       }
     });
   }
 
-  syncRepo(cx, forceAgents) {
+  syncRepo(cx, forceMeta) {
     const { cwd, on } = activeContext();
     if (!cwd) return;
     const changedRepo = cwd !== this.lastCwd;
@@ -537,14 +488,27 @@ export default class CaliperDeck extends View {
     }
     cx.spawn(async (cx) => {
       await this.refreshGit(cwd, on);
-      if (forceAgents || changedRepo) {
+      if (forceMeta || changedRepo) {
         await this.refreshAgentsMd(cwd, on);
         await this.refreshCustomPipeline(cwd, on);
+        await this.refreshRunContract(cwd, on);
         await this.refreshBriefs(cwd, on);
       }
       this.publishSharedState();
       cx.notify();
     });
+  }
+
+  async resolveGitDir(cwd, on) {
+    try {
+      const gd = await exec("git", [...GIT_READ, "rev-parse", "--git-dir"], { cwd, on });
+      if (gd.code !== 0) return null;
+      const rawDir = gd.stdout.trim();
+      const sep = cwd.includes("\\") ? "\\" : "/";
+      return /^[A-Za-z]:[\\/]|^\//.test(rawDir) ? rawDir : `${cwd}${sep}${rawDir}`;
+    } catch {
+      return null;
+    }
   }
 
   async refreshGit(cwd, on) {
@@ -579,10 +543,12 @@ export default class CaliperDeck extends View {
     try {
       const sep = cwd.includes("\\") ? "\\" : "/";
       const text = await readTextFile(`${cwd}${sep}AGENTS.md`, { on });
+      this.hasAgentsMd = text !== null;
       const parsed = parseAgentsMd(text);
       this.gates = parsed.gates;
       this.highRiskPaths = parsed.highRisk;
     } catch {
+      this.hasAgentsMd = false;
       this.gates = [];
       this.highRiskPaths = [];
     }
@@ -600,23 +566,31 @@ export default class CaliperDeck extends View {
     }
   }
 
+  async refreshRunContract(cwd, on) {
+    try {
+      const gitDir = await this.resolveGitDir(cwd, on);
+      if (!gitDir) { this.runContract = null; return; }
+      const sep = cwd.includes("\\") ? "\\" : "/";
+      const text = await readTextFile(`${gitDir}${sep}caliper-run.json`, { on });
+      if (!text) { this.runContract = null; return; }
+      const parsed = JSON.parse(text);
+      this.runContract = parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      this.runContract = null;
+    }
+  }
+
   async refreshBriefs(cwd, on) {
     try {
-      const gd = await exec("git", [...GIT_READ, "rev-parse", "--git-dir"], { cwd, on });
-      if (gd.code !== 0) { this.recentBriefs = []; return; }
-      const rawDir = gd.stdout.trim();
+      const gitDir = await this.resolveGitDir(cwd, on);
+      if (!gitDir) { this.recentBriefs = []; return; }
       const sep = cwd.includes("\\") ? "\\" : "/";
-      const gitDir = /^[A-Za-z]:[\\/]|^\//.test(rawDir) ? rawDir : `${cwd}${sep}${rawDir}`;
       const briefDir = `${gitDir}${sep}caliper-briefs`;
       const plat = window()?.platform;
       const res = plat === "windows"
         ? await exec("powershell.exe", ["-NoProfile", "-Command", `if (Test-Path '${briefDir}') { Get-ChildItem -Path '${briefDir}' -Filter '*.md' -File | Sort-Object LastWriteTime -Descending | Select-Object -First 6 -ExpandProperty FullName }`], { cwd, on })
         : await exec("sh", ["-c", `ls -t "${briefDir}"/*.md 2>/dev/null | head -n 6`], { cwd, on });
-      if (res.code === 0) {
-        this.recentBriefs = res.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-      } else {
-        this.recentBriefs = [];
-      }
+      this.recentBriefs = res.code === 0 ? res.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
     } catch {
       this.recentBriefs = [];
     }
@@ -625,10 +599,7 @@ export default class CaliperDeck extends View {
   getWorkspaceTerminals() {
     const all = terminals().filter((t) => t.state === "live");
     const { space, focused: f } = activeContext();
-    const spacePanes = panes().filter((p) => {
-      if (!space) return true;
-      return space.tabs.some((tb) => tb.id === p.tab);
-    });
+    const spacePanes = panes().filter((p) => !space || space.tabs.some((tb) => tb.id === p.tab));
     const spaceTermIds = new Set(spacePanes.map((p) => p.terminal).filter(Boolean));
     const leadId = f?.terminal || spacePanes.find((p) => p.program?.agent)?.terminal || null;
     const lead = all.find((t) => t.address === leadId) || null;
@@ -641,38 +612,30 @@ export default class CaliperDeck extends View {
       return false;
     });
 
-    return { lead, workers, all };
+    return { lead, workers, all, spacePanes };
   }
 
-  activeStage(workers) {
+  computeStages(workers) {
+    const defs = this.customStages || DEFAULT_STAGES;
     const working = workers.filter((w) => w.status === "working" || w.status === "blocked");
+    let activeRole = "idle";
     if (working.length) {
       const roles = working.map(inferRole);
-      if (roles.includes("review")) return "review";
-      if (roles.includes("impl")) return "impl";
-      if (roles.includes("arch")) return "arch";
-      if (roles.includes("search")) return "search";
+      activeRole = defs.find((d) => roles.includes(d.id))?.id || roles[0];
+    } else if (this.runningGates || Object.keys(this.gateResults).length > 0) {
+      activeRole = "gate";
+    } else if (this.runContract?.stage) {
+      activeRole = String(this.runContract.stage).toLowerCase();
     }
-    if (this.runningGates || Object.keys(this.gateResults).length > 0) return "gate";
-    const doneRoles = workers.map(inferRole);
-    if (doneRoles.includes("review")) return "review";
-    if (doneRoles.includes("impl")) return "impl";
-    if (doneRoles.includes("arch")) return "arch";
-    if (doneRoles.includes("search")) return "search";
-    return "idle";
-  }
+    const curIdx = defs.findIndex((s) => s.id === activeRole);
 
-  stageStates(workers) {
-    const activeDefs = this.customStages || STAGES;
-    const cur = this.activeStage(workers);
-    const curIdx = activeDefs.findIndex((s) => s.id === cur);
-    return activeDefs.map((st, idx) => {
+    return defs.map((st, idx) => {
       if (st.id === "gate") {
         const res = Object.values(this.gateResults);
         const fail = res.some((r) => !r.running && r.code !== 0);
         const pass = res.length > 0 && res.every((r) => !r.running && r.code === 0);
         const state = this.runningGates ? "working" : fail ? "blocked" : pass ? "done" : "idle";
-        return { ...st, state, workers: [], passed: res.filter((r) => !r.running && r.code === 0).length, failed: res.filter((r) => !r.running && r.code !== 0).length };
+        return { ...st, state, count: this.gates.length };
       }
       const list = workers.filter((w) => inferRole(w) === st.id);
       const hasBlocked = list.some((w) => w.status === "blocked" || w.status === "error");
@@ -683,85 +646,143 @@ export default class CaliperDeck extends View {
       else if (hasWorking) state = "working";
       else if (list.length > 0 && doneCnt === list.length) state = "done";
       else if (curIdx > idx) state = "done";
-      return { ...st, state, workers: list };
+      return { ...st, state, count: list.length };
     });
   }
 
   publishSharedState() {
     const { workers } = this.getWorkspaceTerminals();
-    const stage = this.activeStage(workers);
+    const stages = this.computeStages(workers);
+    const gateLeds = this.gates.map((g) => {
+      const r = this.gateResults[g.id];
+      if (!r) return "unver";
+      if (r.running) return "run";
+      return r.code === 0 ? "pass" : "fail";
+    });
     const results = Object.values(this.gateResults);
     setShared("caliper.summary", {
-      stage,
-      working: workers.filter((w) => w.status === "working").length,
-      blocked: workers.filter((w) => w.status === "blocked" || w.status === "error").length,
-      done: workers.filter((w) => w.status === "done" || w.status === "idle").length,
-      dirty: this.gitFiles.length,
-      untracked: this.gitFiles.filter((f) => f.untracked).length,
+      stages,
+      custom: Boolean(this.customStages),
+      gateLeds,
       gateTotal: this.gates.length,
       gatePassed: results.filter((r) => !r.running && r.code === 0).length,
       gateFailed: results.filter((r) => !r.running && r.code !== 0).length,
-      runningGates: this.runningGates,
+      working: workers.filter((w) => w.status === "working").length,
+      blocked: workers.filter((w) => w.status === "blocked" || w.status === "error").length,
     });
-  }
-
-  pushEvent(tag, label, colorKey, { tpl = "", ms = 0, kind = "worker" } = {}) {
-    const now = new Date();
-    const tm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
-    this.events.unshift({ tm, tag, label, colorKey, tpl, ms, kind });
-    if (this.events.length > 12) this.events.length = 12;
-    if (!checking()) {
-      try { localStorage.setItem("caliper.events.v1", JSON.stringify(this.events)); } catch {}
-    }
   }
 
   checkAlerts() {
     const { workers } = this.getWorkspaceTerminals();
     const now = Date.now();
-    const liveIds = new Set();
     for (const w of workers) {
-      liveIds.add(w.address);
-      const role = inferRole(w);
-      const prev = this.seenWorkers.get(w.address);
-      const dur = w.since ? Math.max(0, now - w.since) : 0;
-      if (!prev) {
-        this.seenWorkers.set(w.address, w.status);
-        this.pushEvent(role.toUpperCase(), w.name || w.address, w.status === "working" ? "working" : "accent", { tpl: w.template || w.app, ms: dur, kind: "worker" });
-      } else if (prev !== w.status) {
-        this.seenWorkers.set(w.address, w.status);
-        this.pushEvent(role.toUpperCase(), w.name || w.address, w.status === "done" ? "done" : w.status === "blocked" ? "blocked" : "working", { tpl: w.template || w.app, ms: dur, kind: "worker" });
-      }
+      const role = inferRole(w).toUpperCase();
       const stuckIdle = w.status === "idle" && (w.turn === 0 || w.turn === undefined) && w.since && (now - w.since > 20000);
       if (w.status === "blocked" || w.status === "error" || stuckIdle) {
         const key = `blk:${w.address}:${w.status}`;
         if (!this.alerted.has(key)) {
           this.alerted.add(key);
           notify({
-            title: `Caliper ${role.toUpperCase()} needs attention`,
+            title: `Caliper ${role} needs attention`,
             body: `${w.name || w.address} is ${stuckIdle ? "stuck at idle (turn 0)" : w.status}`,
             level: "warning",
             action: { name: "terminal.peek", args: { terminal: w.address } },
           });
           playSound("blocked");
         }
-      } else if (w.status === "done" && role === "review") {
-        const key = `done:${w.address}:${w.since || 0}`;
-        if (!this.alerted.has(key)) {
-          this.alerted.add(key);
-          notify({
-            title: "Caliper Clean-Room Review finished",
-            body: `${w.name || w.address} completed`,
-            level: "success",
-            action: { name: "terminal.peek", args: { terminal: w.address } },
-          });
-          playSound("done");
-        }
       }
     }
-    for (const oldId of [...this.seenWorkers.keys()]) {
-      if (!liveIds.has(oldId)) this.seenWorkers.delete(oldId);
+  }
+
+  quickSpawn(roleSpec, cx) {
+    const s = I18N[currentLang()];
+    const prompt = (this.dispatchText || "").trim();
+    if (!prompt) {
+      notify({ title: "Caliper", body: s.dispatchEmptyHint, level: "info" });
+      return;
     }
-    this.publishSharedState();
+    const { cwd } = activeContext();
+    if (!cwd || this.dispatching) return;
+    this.dispatching = true;
+    cx.notify();
+
+    cx.spawn(async (cx) => {
+      try {
+        const shortName = `${roleSpec.id}-${String(Date.now()).slice(-4)}`;
+        const res = await hc(["run", "--bg", "--name", shortName, "--cwd", cwd, roleSpec.tpl, prompt]);
+        if (res.code === 0) {
+          const line = (res.stdout || "").split(/\r?\n/).filter((l) => l.trim().startsWith("{")).pop();
+          let addr = shortName;
+          try { addr = JSON.parse(line || "{}").address || shortName; } catch {}
+          await hc(["label", addr, `caliper.role=${roleSpec.id}`, `caliper.tier=${roleSpec.tier}`]);
+          this.dispatchText = "";
+          try { this.dispatchInput.set_value(""); } catch {}
+          notify({
+            title: s.dispatchedTitle,
+            body: `${shortName} (${roleSpec.tpl})`,
+            level: "success",
+            action: { name: "terminal.peek", args: { terminal: addr } },
+          });
+        } else {
+          notify({ title: "Spawn failed", body: (res.stderr || res.stdout || "").slice(0, 140), level: "error" });
+        }
+      } catch (err) {
+        notify({ title: "Spawn error", body: String(err), level: "error" });
+      } finally {
+        this.dispatching = false;
+        this.publishSharedState();
+        cx.notify();
+      }
+    });
+  }
+
+  initCustomPipelineFile(cx) {
+    const { cwd, on } = activeContext();
+    if (!cwd || on) return;
+    const sep = cwd.includes("\\") ? "\\" : "/";
+    const dir = `${cwd}${sep}.caliper`;
+    const filePath = `${dir}${sep}pipeline.json`;
+    const sample = JSON.stringify({
+      stages: [
+        { id: "search", icon: "search", tpl: "codex-search", tier: "low", title: { zh: "调研", en: "Recon" } },
+        { id: "impl", icon: "terminal", tpl: "codex-impl", tier: "medium", title: { zh: "施工", en: "Impl" } },
+        { id: "review", icon: "git-compare", tpl: "codex-review", tier: "medium", title: { zh: "审查", en: "Review" } },
+        { id: "gate", icon: "circle-check", tpl: null, tier: "verify", title: { zh: "门禁", en: "Gate" } },
+      ],
+    }, null, 2) + "\n";
+
+    cx.spawn(async (cx) => {
+      try {
+        const plat = window()?.platform;
+        if (plat === "windows") await exec("powershell.exe", ["-NoProfile", "-Command", `New-Item -ItemType Directory -Path '${dir}' -Force | Out-Null`], { cwd });
+        else await exec("mkdir", ["-p", dir], { cwd });
+        await writeTextFile(filePath, sample, null);
+        await this.refreshCustomPipeline(cwd, null);
+        this.publishSharedState();
+        notify({ title: "Caliper", body: I18N[currentLang()].pipeCreated, level: "success" });
+        openOverlay({ kind: "window", mod: "caliper-links", props: { path: filePath, line: 1, cwd, machine: null }, key: "caliper-preview", width: 640, height: 460 });
+      } catch (err) {
+        notify({ title: "Init failed", body: String(err), level: "error" });
+      }
+      cx.notify();
+    });
+  }
+
+  tileAllWorkers() {
+    const { workers, spacePanes } = this.getWorkspaceTerminals();
+    const docked = new Set(spacePanes.map((p) => p.terminal).filter(Boolean));
+    const free = workers.filter((w) => !docked.has(w.address));
+    free.slice(0, 3).forEach((w, idx) => {
+      run("terminal.keep", { terminal: w.address, place: idx === 0 ? "right" : "down" });
+    });
+  }
+
+  parkAllWorkers() {
+    const { workers, spacePanes } = this.getWorkspaceTerminals();
+    const docked = new Set(spacePanes.map((p) => p.terminal).filter(Boolean));
+    for (const w of workers) {
+      if (docked.has(w.address)) run("terminal.park", { terminal: w.address });
+    }
   }
 
   openTemplatePreview(tplName, cx) {
@@ -769,27 +790,14 @@ export default class CaliperDeck extends View {
     const plat = window()?.platform;
     const h = home();
     const candidates = plat === "windows"
-      ? [
-          `${h}\\AppData\\Roaming\\herdr-core\\templates\\${tplName}.md`,
-          cwd ? `${cwd}\\herdr-templates\\${tplName}.md` : null,
-        ].filter(Boolean)
-      : [
-          `${h}/.config/herdr-core/templates/${tplName}.md`,
-          cwd ? `${cwd}/herdr-templates/${tplName}.md` : null,
-        ].filter(Boolean);
+      ? [`${h}\\AppData\\Roaming\\herdr-core\\templates\\${tplName}.md`, cwd ? `${cwd}\\herdr-templates\\${tplName}.md` : null].filter(Boolean)
+      : [`${h}/.config/herdr-core/templates/${tplName}.md`, cwd ? `${cwd}/herdr-templates/${tplName}.md` : null].filter(Boolean);
 
     cx.spawn(async () => {
       for (const path of candidates) {
         const text = await readTextFile(path, { on: null });
         if (text !== null) {
-          openOverlay({
-            kind: "window",
-            mod: "caliper-links",
-            props: { path, line: 1, cwd, machine: null },
-            key: "caliper-preview",
-            width: 680,
-            height: 520,
-          });
+          openOverlay({ kind: "window", mod: "caliper-links", props: { path, line: 1, cwd, machine: null }, key: "caliper-preview", width: 680, height: 520 });
           return;
         }
       }
@@ -801,22 +809,18 @@ export default class CaliperDeck extends View {
     const { cwd, on } = activeContext();
     if (!cwd || this.runningGates) return;
     this.gateResults[gate.id] = { running: true };
+    this.publishSharedState();
     cx.notify();
     cx.spawn(async (cx) => {
       const started = Date.now();
       const parts = splitCommand(gate.cmd);
       let res = { code: -1, stdout: "", stderr: "Empty command" };
       if (parts.length > 0) {
-        try {
-          res = await exec(parts[0], parts.slice(1), { cwd, on, timeout: 120000 });
-        } catch (err) {
-          res = { code: -1, stdout: "", stderr: String(err) };
-        }
+        try { res = await exec(parts[0], parts.slice(1), { cwd, on, timeout: 120000 }); }
+        catch (err) { res = { code: -1, stdout: "", stderr: String(err) }; }
       }
-      const ms = Date.now() - started;
       const tail = `${res.stdout || ""}\n${res.stderr || ""}`.trim().split(/\r?\n/).slice(-12).join("\n");
-      this.gateResults[gate.id] = { running: false, code: res.code, ms, output: tail || "(no output)" };
-      this.pushEvent("GATE", gate.label, res.code === 0 ? "done" : "blocked", { ms, kind: "gate" });
+      this.gateResults[gate.id] = { running: false, code: res.code, ms: Date.now() - started, output: tail || "(no output)" };
       if (res.code !== 0) { this.expandedGate = gate.id; playSound("blocked"); }
       this.publishSharedState();
       cx.notify();
@@ -838,17 +842,13 @@ export default class CaliperDeck extends View {
         const parts = splitCommand(gate.cmd);
         let res = { code: -1, stdout: "", stderr: "Empty command" };
         if (parts.length > 0) {
-          try {
-            res = await exec(parts[0], parts.slice(1), { cwd, on, timeout: 120000 });
-          } catch (err) {
-            res = { code: -1, stdout: "", stderr: String(err) };
-          }
+          try { res = await exec(parts[0], parts.slice(1), { cwd, on, timeout: 120000 }); }
+          catch (err) { res = { code: -1, stdout: "", stderr: String(err) }; }
         }
-        const ms = Date.now() - started;
         const tail = `${res.stdout || ""}\n${res.stderr || ""}`.trim().split(/\r?\n/).slice(-12).join("\n");
-        this.gateResults[gate.id] = { running: false, code: res.code, ms, output: tail || "(no output)" };
-        this.pushEvent("GATE", gate.label, res.code === 0 ? "done" : "blocked", { ms, kind: "gate" });
+        this.gateResults[gate.id] = { running: false, code: res.code, ms: Date.now() - started, output: tail || "(no output)" };
         if (res.code !== 0) { failed++; this.expandedGate = gate.id; }
+        this.publishSharedState();
         cx.notify();
       }
       this.runningGates = false;
@@ -870,9 +870,7 @@ export default class CaliperDeck extends View {
     if (!cwd || !untracked.length) return;
     cx.spawn(async (cx) => {
       const res = await exec("git", ["add", "-N", "--", ...untracked], { cwd, on });
-      if (res.code === 0) {
-        notify({ title: I18N[currentLang()].intentAddTitle, body: `git add -N (${untracked.length})`, level: "info" });
-      }
+      if (res.code === 0) notify({ title: I18N[currentLang()].intentAddTitle, body: `git add -N (${untracked.length})`, level: "info" });
       await this.refreshGit(cwd, on);
       this.publishSharedState();
       cx.notify();
@@ -892,26 +890,13 @@ export default class CaliperDeck extends View {
     const { workers } = this.getWorkspaceTerminals();
     const targets = workers.filter((w) => w.status === "done" || w.status === "idle");
     const s = I18N[currentLang()];
-    if (!targets.length) {
-      notify({ title: "Caliper", body: s.noCleanMsg, level: "info" });
-      return;
-    }
+    if (!targets.length) { notify({ title: "Caliper", body: s.noCleanMsg, level: "info" }); return; }
     cx.spawn(async (cx) => {
-      for (const w of targets) {
-        await hc(["kill", w.address]);
-        await hc(["rm", w.address]);
-      }
+      for (const w of targets) { await hc(["kill", w.address]); await hc(["rm", w.address]); }
       notify({ title: s.cleanedTitle, body: s.cleanedBody(targets.length), level: "success" });
       this.publishSharedState();
       cx.notify();
     });
-  }
-
-  compareArena(workers) {
-    const ro = workers.filter((w) => ["search", "arch", "review"].includes(inferRole(w)));
-    for (const w of ro.slice(0, 2)) {
-      run("terminal.keep", { terminal: w.address, place: "right" });
-    }
   }
 
   buildHandoffText() {
@@ -921,9 +906,7 @@ export default class CaliperDeck extends View {
     const dirtySummary = this.gitFiles.length
       ? this.gitFiles.slice(0, 5).map((f) => `${f.xy.trim() || "M"} ${f.path}`).join(", ") + (this.gitFiles.length > 5 ? ` (+${this.gitFiles.length - 5})` : "")
       : (zh ? "干净" : "clean");
-    const childSummary = workers.length
-      ? workers.map((w) => `${w.address}:${inferRole(w)}(${w.status})`).join(", ")
-      : (zh ? "无" : "none");
+    const childSummary = workers.length ? workers.map((w) => `${w.address}:${inferRole(w)}(${w.status})`).join(", ") : (zh ? "无" : "none");
     const gateSummary = this.gates.length
       ? this.gates.map((g) => {
           const r = this.gateResults[g.id];
@@ -1001,47 +984,21 @@ export default class CaliperDeck extends View {
 
   openBriefPreview(briefPath) {
     const { cwd, on } = activeContext();
-    openOverlay({
-      kind: "window",
-      mod: "caliper-links",
-      props: { path: briefPath, line: 1, cwd, machine: on },
-      key: "caliper-preview",
-      width: 680,
-      height: 520,
-    });
+    openOverlay({ kind: "window", mod: "caliper-links", props: { path: briefPath, line: 1, cwd, machine: on }, key: "caliper-preview", width: 680, height: 520 });
   }
 
-  // --- Shared Visual Primitives ---
+  // --- Precision UI Primitives ---
 
-  badge(text, color, iconName = null) {
-    return h_flex()
+  badge(text, color) {
+    return div()
       .px(6)
       .py(2)
-      .gap(4)
       .rounded(99)
-      .items_center()
-      .bg(alpha(color, "20"))
+      .bg(alpha(color, "22"))
       .text_size(fs(10.5))
       .font_semibold()
       .text_color(color)
-      .when(Boolean(iconName), (el) => el.child(uiIcon(iconName, 10, color)))
       .child(text);
-  }
-
-  iconBtn(id, content, t, onClick) {
-    return div()
-      .id(id)
-      .px(6)
-      .py(3)
-      .rounded(5)
-      .cursor_pointer()
-      .flex()
-      .items_center()
-      .text_size(fs(11.5))
-      .text_color(t.muted)
-      .hover((el) => el.bg(t.hover).text_color(t.foreground))
-      .on_click(onClick)
-      .child(content);
   }
 
   segTab(id, text, active, t, onClick) {
@@ -1115,24 +1072,10 @@ export default class CaliperDeck extends View {
       .h(6)
       .rounded(3)
       .overflow_hidden()
-      .bg(t.raised)
+      .bg(t.background)
       .on_size_change((sz) => { if (sz?.width > 40) this.barWidth = Math.round(sz.width); })
-      .child(
-        div()
-          .id("hb-pass")
-          .h(6)
-          .w(passW)
-          .bg(t.done)
-          .transition("width", SLIDE_MOTION)
-      )
-      .child(
-        div()
-          .id("hb-fail")
-          .h(6)
-          .w(failW)
-          .bg(t.blocked)
-          .transition("width", SLIDE_MOTION)
-      );
+      .child(div().id("hb-pass").h(6).w(passW).bg(t.done).transition("width", SLIDE_MOTION))
+      .child(div().id("hb-fail").h(6).w(failW).bg(t.blocked).transition("width", SLIDE_MOTION));
   }
 
   metricCard(iconName, label, value, color, t) {
@@ -1156,491 +1099,217 @@ export default class CaliperDeck extends View {
   }
 
   renderHeader(t, cx) {
-    const { space } = activeContext();
     const s = I18N[currentLang()];
-    const { workers } = this.getWorkspaceTerminals();
-    const stage = this.activeStage(workers);
-    const dotColor = stage === "impl" ? t.working : stage === "review" || stage === "gate" ? t.done : t.accent;
-
-    return v_flex()
+    return h_flex()
       .w_full()
       .px(12)
-      .pt(8)
-      .pb(8)
+      .py(8)
       .gap(8)
+      .items_center()
       .border_b(1)
       .border_color(t.border)
       .bg(t.chrome)
       .child(
         h_flex()
-          .h(26)
-          .items_center()
-          .justify_between()
-          .child(
-            h_flex()
-              .items_center()
-              .gap(7)
-              .child(div().size(7).rounded(4).bg(dotColor))
-              .child(div().text_size(fs(13)).font_semibold().text_color(t.foreground).child("Caliper"))
-              .child(div().text_size(fs(12)).text_color(t.dim).child(space?.name || s.workspace))
-          )
-          .child(
-            h_flex()
-              .items_center()
-              .gap(2)
-              .child(this.iconBtn("sw-lang", s.langBtn, t, () => toggleLang()))
-              .child(this.iconBtn("sw-refresh", "↻", t, (_e, cx) => this.syncRepo(cx, true)))
-              .child(this.iconBtn("sw-close", uiIcon("x", 13, t.muted), t, () => run("layout.hide", { id: "panel" })))
-          )
-      )
-      .child(
-        h_flex()
-          .w_full()
+          .flex_1()
           .gap(3)
           .p(2)
           .rounded(8)
           .bg(t.background)
           .border_1()
           .border_color(t.border)
-          .child(this.segTab("tab-pipeline", s.tabPipeline, this.tab === "pipeline", t, (_e, cx) => { this.tab = "pipeline"; cx.notify(); }))
-          .child(this.segTab("tab-gates", s.tabGates(this.gates.length), this.tab === "gates", t, (_e, cx) => { this.tab = "gates"; this.syncRepo(cx, false); cx.notify(); }))
+          .child(this.segTab("tab-cockpit", s.tabCockpit, this.tab === "cockpit", t, (_e, cx) => { this.tab = "cockpit"; cx.notify(); }))
           .child(this.segTab("tab-handoff", s.tabHandoff, this.tab === "handoff", t, (_e, cx) => { this.tab = "handoff"; this.refreshHandoff(cx); cx.notify(); }))
-      );
-  }
-
-  renderVerticalStageCard(st, idx, isLast, prevStage, nextStage, anyWorking, effectsOn, now, t, cx) {
-    const lang = currentLang();
-    const s = I18N[lang];
-    const isWorking = st.state === "working";
-    const isBlocked = st.state === "blocked";
-    const isDone = st.state === "done";
-    const accent = roleColor(st.id, t);
-    const stateLabel = isWorking ? s.workingState : isBlocked ? s.blockedState : isDone ? s.doneState : s.idleState;
-    const stateCol = isWorking ? t.working : isBlocked ? t.blocked : isDone ? t.done : t.dim;
-
-    const topLit = prevStage && (prevStage.state === "done" || prevStage.state === "working");
-    const topFlowing = effectsOn && (prevStage?.state === "working" || (prevStage?.state === "done" && isWorking) || anyWorking);
-    const botLit = isDone || isWorking;
-    const botFlowing = effectsOn && (isWorking || (isDone && nextStage?.state === "working") || anyWorking);
-    const streamColor = isWorking ? accent : prevStage?.state === "working" ? roleColor(prevStage.id, t) : t.accent;
-
-    return h_flex()
-      .w_full()
-      .gap(10)
-      .items_stretch()
-      // Left unbroken dual-beam vertical signal-flow bus
-      .child(
-        v_flex()
-          .w(18)
-          .flex_none()
-          .items_center()
-          .child(
-            div()
-              .w(2)
-              .h(16)
-              .flex_none()
-              .relative()
-              .overflow_hidden()
-              .when(idx > 0, (el) =>
-                el
-                  .bg(topLit ? alpha(t.accent, "90") : t.border)
-                  .when(topFlowing, (r) =>
-                    r.child(
-                      div()
-                        .id(`tsig-${st.id}`)
-                        .absolute()
-                        .left(0)
-                        .w(2)
-                        .h(10)
-                        .bg(streamColor)
-                        .loop("top", { from: -10, to: 16, period: 850 })
-                    )
-                  )
-              )
-          )
-          // Glowing node ring
-          .child(
-            div()
-              .size(16)
-              .flex_none()
-              .rounded(8)
-              .bg(isWorking ? alpha(accent, "28") : isBlocked ? alpha(t.blocked, "28") : isDone ? alpha(t.done, "22") : t.surface)
-              .border_1()
-              .border_color(isBlocked ? t.blocked : isWorking ? accent : isDone ? t.done : t.border)
-              .flex()
-              .items_center()
-              .justify_center()
-              .when(isWorking && effectsOn, (el) =>
-                el.child(svg(CHROME_ICON("spinner")).size(10).flex_none().text_color(accent).spin(900))
-              )
-              .when(isWorking && !effectsOn, (el) =>
-                el.child(div().size(6).rounded(3).bg(accent))
-              )
-              .when(isBlocked, (el) =>
-                el.child(
-                  div()
-                    .size(6)
-                    .rounded(3)
-                    .bg(t.blocked)
-                    .when(effectsOn, (dot) => dot.loop("opacity", { from: 0.2, to: 1, period: 550 }))
-                )
-              )
-              .when(isDone, (el) => el.child(uiIcon("check", 9, t.done)))
-              .when(st.state === "idle", (el) =>
-                el.child(div().size(5).rounded(3).bg(alpha(accent, "99")))
-              )
-          )
-          // Bottom rail with dual-beam flow
-          .when(!isLast, (col) =>
-            col.child(
-              div()
-                .flex_1()
-                .min_h(14)
-                .w(2)
-                .relative()
-                .overflow_hidden()
-                .bg(botLit ? alpha(t.accent, "80") : t.border)
-                .when(botFlowing, (el) =>
-                  el
-                    .child(
-                      div()
-                        .id(`vsig-a-${st.id}`)
-                        .absolute()
-                        .left(0)
-                        .w(2)
-                        .h(24)
-                        .rounded(1)
-                        .bg(isWorking ? accent : t.working)
-                        .loop("top", { from: -24, to: 120, period: isWorking ? 850 : 1350 })
-                    )
-                    .child(
-                      div()
-                        .id(`vsig-b-${st.id}`)
-                        .absolute()
-                        .left(0)
-                        .w(2)
-                        .h(12)
-                        .rounded(1)
-                        .bg(alpha(isWorking ? accent : t.accent, "88"))
-                        .loop("top", { from: -48, to: 120, period: isWorking ? 850 : 1350 })
-                    )
-                )
-            )
-          )
       )
-      // Right stage card with translucent active halo + 3px breathing left accent bar
       .child(
-        v_flex()
-          .flex_1()
-          .pb(isLast ? 0 : 10)
-          .child(
-            h_flex()
-              .id(`vstage-${st.id}`)
-              .w_full()
-              .overflow_hidden()
-              .rounded(9)
-              .bg(isWorking ? alpha(accent, "12") : isBlocked ? alpha(t.blocked, "14") : t.surface)
-              .border_1()
-              .border_color(isBlocked ? alpha(t.blocked, "90") : isWorking ? alpha(accent, "85") : isDone ? alpha(t.done, "45") : t.border)
-              // 3px breathing left accent strip on active/blocked stage
-              .when(isWorking || isBlocked, (el) =>
-                el.child(
-                  div()
-                    .w(3)
-                    .flex_none()
-                    .bg(isBlocked ? t.blocked : accent)
-                    .when(effectsOn, (bar) => bar.loop("opacity", { from: 0.35, to: 1, period: isBlocked ? 550 : 1100 }))
-                )
-              )
-              .child(
-                v_flex()
-                  .flex_1()
-                  .px(11)
-                  .py(10)
-                  .gap(6)
-                  // Row 1: Vector icon + Title + Tinted Status Pill + Clickable Template pill
-                  .child(
-                    h_flex()
-                      .items_center()
-                      .justify_between()
-                      .gap(6)
-                      .child(
-                        h_flex()
-                          .items_center()
-                          .gap(7)
-                          .child(uiIcon(st.icon, 14, isWorking || isDone ? accent : t.muted))
-                          .child(div().text_size(fs(12.5)).font_semibold().text_color(t.foreground).child(st.title[lang]))
-                          .when(st.state !== "idle", (el) => el.child(this.badge(stateLabel, stateCol)))
-                      )
-                      .child(
-                        h_flex()
-                          .items_center()
-                          .gap(4)
-                          .when(Boolean(st.tpl), (el) =>
-                            el.child(
-                              h_flex()
-                                .id(`tpl-${st.id}`)
-                                .px(7)
-                                .py(3)
-                                .gap(5)
-                                .rounded(5)
-                                .cursor_pointer()
-                                .items_center()
-                                .bg(t.raised)
-                                .border_1()
-                                .border_color(t.border)
-                                .text_size(fs(11))
-                                .font_medium()
-                                .text_color(t.muted)
-                                .hover((b) => b.bg(t.hover).text_color(t.foreground))
-                                .on_click((_e, cx) => this.openTemplatePreview(st.tpl, cx))
-                                .child(renderProgramIcon(null, st.tpl, 12, t.muted))
-                                .child(st.tpl)
-                            )
-                          )
-                          .when(st.id === "gate", (el) =>
-                            el.child(this.miniBtn("gate-open", s.openGates, t, (_e, cx) => { this.tab = "gates"; cx.notify(); }, "circle-check"))
-                          )
-                      )
-                  )
-                  // Row 2: Description + subtle tier/gate pill
-                  .child(
-                    h_flex()
-                      .items_center()
-                      .justify_between()
-                      .gap(6)
-                      .child(div().text_size(fs(11.5)).text_color(t.muted).child(st.desc[lang]))
-                      .when(st.id === "gate", (el) =>
-                        el.child(
-                          div()
-                            .text_size(fs(11))
-                            .font_medium()
-                            .text_color(st.failed > 0 ? t.blocked : st.passed > 0 ? t.done : t.dim)
-                            .child(st.passed || st.failed ? `${st.passed}/${this.gates.length}` : `${this.gates.length}`)
-                        )
-                      )
-                      .when(st.id !== "gate", (el) =>
-                        el.child(div().text_size(fs(10.5)).text_color(t.dim).child(st.tier))
-                      )
-                  )
-                  // Row 3: Live workers attached to this stage (with real model icon + action icons)
-                  .when(st.workers.length > 0, (el) =>
-                    el.child(
-                      v_flex()
-                        .pt(6)
-                        .gap(6)
-                        .border_t(1)
-                        .border_color(t.border)
-                        .children(st.workers.map((w) => {
-                          const wl = parseWhitelist(w);
-                          const brief = w.labels?.["caliper.brief"];
-                          const elapsed = w.since ? elapsedLabel(now - w.since) : "";
-                          const stuckIdle = w.status === "idle" && (w.turn === 0 || w.turn === undefined) && w.since && (now - w.since > 20000);
-                          return v_flex()
-                            .id(`w-${w.address}`)
-                            .p(8)
-                            .rounded(7)
-                            .bg(t.background)
-                            .border_1()
-                            .border_color(stuckIdle || w.status === "blocked" ? t.blocked : t.border)
-                            .gap(6)
-                            .child(
-                              h_flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                  h_flex()
-                                    .items_center()
-                                    .gap(6)
-                                    .child(renderProgramIcon(w.program, w.template || w.app, 14, statusColor(w.status, t)))
-                                    .child(div().text_size(fs(12)).font_medium().text_color(t.foreground).child(w.name || w.address))
-                                    .child(div().size(6).rounded(3).bg(statusColor(w.status, t)))
-                                )
-                                .child(
-                                  h_flex()
-                                    .items_center()
-                                    .gap(4)
-                                    .when(Boolean(elapsed), (r) => r.child(uiIcon("clock", 11, t.dim)))
-                                    .child(div().text_size(fs(11)).text_color(t.dim).child(`${inferTier(w)}${elapsed ? ` · ${elapsed}` : ""}`))
-                                )
-                            )
-                            .when(stuckIdle, (row) =>
-                              row.child(div().text_size(fs(11)).font_medium().text_color(t.blocked).child(s.stuckWarn))
-                            )
-                            .when(wl.length > 0, (row) =>
-                              row.child(div().text_size(fs(11)).text_color(t.muted).child(`${s.whitelist}: ${wl.slice(0, 3).join(", ")}${wl.length > 3 ? ` +${wl.length - 3}` : ""}`))
-                            )
-                            .child(
-                              h_flex()
-                                .gap(5)
-                                .child(this.miniBtn(`peek-${w.address}`, s.peek, t, () => run("terminal.peek", { terminal: w.address }), "search"))
-                                .child(this.miniBtn(`pin-${w.address}`, s.split, t, () => run("terminal.keep", { terminal: w.address, place: "right" }), "pin"))
-                                .when(Boolean(brief), (r) => r.child(this.miniBtn(`brief-${w.address}`, s.brief, t, () => this.openBriefPreview(brief), "file-text")))
-                                .when(w.status === "working", (r) => r.child(this.miniBtn(`stop-${w.address}`, s.stop, t, () => hc(["interrupt", w.address]), "x")))
-                                .when(w.status === "done" || w.status === "idle", (r) => r.child(this.miniBtn(`rm-${w.address}`, s.clean, t, (_e, cx) => this.cleanWorker(w.address, cx), "check")))
-                            );
-                        }))
-                    )
-                  )
-              )
-          )
+        div()
+          .id("ck-refresh")
+          .px(6)
+          .py(4)
+          .rounded(5)
+          .cursor_pointer()
+          .text_size(fs(12))
+          .text_color(t.muted)
+          .hover((el) => el.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => this.syncRepo(cx, true))
+          .child("↻")
+      )
+      .child(
+        div()
+          .id("ck-close")
+          .p(4)
+          .rounded(5)
+          .cursor_pointer()
+          .hover((el) => el.bg(t.hover))
+          .on_click(() => run("layout.hide", { id: "panel" }))
+          .child(uiIcon("x", 13, t.muted))
       );
   }
 
-  renderPipeline(t, cx) {
+  renderContractOrReadiness(t, cx) {
     const s = I18N[currentLang()];
-    const { lead, workers } = this.getWorkspaceTerminals();
-    const stages = this.stageStates(workers);
-    const anyWorking = stages.some((st) => st.state === "working");
-    const now = Date.now();
-    const opts = layoutOptions();
-    const effectsOn = opts?.stage_effects !== "off";
-    const roWorkers = workers.filter((w) => ["search", "arch", "review"].includes(inferRole(w)));
+    const rc = this.runContract;
 
+    if (rc) {
+      const p0 = Number(rc.p0 || 0);
+      const p1 = Number(rc.p1 || 0);
+      const wl = Array.isArray(rc.whitelist) ? rc.whitelist : [];
+      return v_flex()
+        .p(11)
+        .rounded(9)
+        .bg(alpha(t.accent, "10"))
+        .border_1()
+        .border_color(alpha(t.accent, "55"))
+        .gap(8)
+        .child(
+          h_flex()
+            .items_center()
+            .justify_between()
+            .child(
+              h_flex()
+                .items_center()
+                .gap(6)
+                .child(div().size(7).rounded(4).bg(t.accent))
+                .child(div().text_size(fs(11)).font_semibold().text_color(t.accent).child(s.contractTitle))
+            )
+            .when(Boolean(rc.playbook), (el) => el.child(this.badge(String(rc.playbook), t.accent)))
+        )
+        .when(Boolean(rc.goal), (el) =>
+          el.child(div().text_size(fs(12.5)).font_semibold().text_color(t.foreground).child(String(rc.goal)))
+        )
+        // Precision P0 / P1 / Baseline Instrument Counters
+        .child(
+          h_flex()
+            .gap(6)
+            .child(this.metricCard("x", "P0", p0, p0 > 0 ? t.blocked : t.done, t))
+            .child(this.metricCard("clock", "P1", p1, p1 > 0 ? t.working : t.done, t))
+            .when(Boolean(rc.metric), (el) => el.child(this.metricCard("layers", rc.metric.name || "Delta", rc.metric.value || "-", t.accent, t)))
+        )
+        .when(wl.length > 0, (el) =>
+          el.child(
+            h_flex()
+              .gap(4)
+              .flex_wrap()
+              .children(wl.slice(0, 4).map((f) => this.badge(f, t.muted)))
+          )
+        );
+    }
+
+    // Repo Readiness Instrument (hardware LEDs for AGENTS.md & .caliper/pipeline.json)
     return v_flex()
-      .flex_1()
-      .min_h(0)
-      .overflow_y_scrollbar()
-      .p(12)
-      .gap(10)
-      // Coordinator Bar (with Antigravity/Codex icon + branch icon + live pill)
+      .p(10)
+      .rounded(9)
+      .bg(t.surface)
+      .border_1()
+      .border_color(t.border)
+      .gap(8)
       .child(
         h_flex()
-          .px(11)
-          .py(8)
-          .rounded(8)
-          .bg(t.surface)
-          .border_1()
-          .border_color(t.border)
           .items_center()
           .justify_between()
+          .child(div().text_size(fs(11)).font_semibold().text_color(t.dim).child(s.readinessTitle))
+          .when(!this.customStages, (el) =>
+            el.child(this.miniBtn("init-pipe", s.initPipeBtn, t, (_e, cx) => this.initCustomPipelineFile(cx), "plus"))
+          )
+      )
+      .child(
+        h_flex()
           .gap(6)
           .child(
             h_flex()
-              .items_center()
-              .gap(7)
-              .child(renderProgramIcon(lead?.program, lead?.app || "antigravity", 15, lead ? statusColor(lead.status, t) : t.dim))
-              .child(div().text_size(fs(12.5)).font_semibold().text_color(t.foreground).child(s.coordinator))
-              .when(Boolean(this.gitBranch), (el) =>
-                el.child(
-                  h_flex()
-                    .items_center()
-                    .gap(4)
-                    .child(uiIcon("git-branch", 11, t.dim))
-                    .child(div().text_size(fs(11.5)).text_color(t.dim).child(this.gitBranch))
-                )
-              )
-          )
-          .child(
-            h_flex()
-              .items_center()
-              .gap(6)
-              .when(Boolean(this.customStages), (el) => el.child(this.badge(s.customPipeline, t.accent)))
-              .when(roWorkers.length >= 2, (el) =>
-                el.child(this.miniBtn("arena-btn", s.arenaSplit, t, () => this.compareArena(workers), "layers"))
-              )
-              .child(this.badge(s.activeWorkers(workers.length), workers.length > 0 ? t.working : t.dim))
-          )
-      )
-      // Unbroken Vertical Signal-Flow Bus (Global default 5 stages or per-project .caliper/pipeline.json)
-      .child(
-        v_flex()
-          .children(stages.map((st, idx) =>
-            this.renderVerticalStageCard(st, idx, idx === stages.length - 1, stages[idx - 1] || null, stages[idx + 1] || null, anyWorking, effectsOn, now, t, cx)
-          ))
-      )
-      // Graphical Execution Telemetry: Statuspage Pulse Strip + Mini Swimlane Duration Bars
-      .child(
-        v_flex()
-          .flex_1()
-          .min_h(112)
-          .gap(7)
-          .pt(4)
-          .child(
-            h_flex()
-              .items_center()
-              .justify_between()
-              .child(div().text_size(fs(11)).font_medium().text_color(t.dim).child(s.activityTitle))
-              .child(
-                h_flex()
-                  .gap(3)
-                  .children(Array.from({ length: 12 }, (_, slot) => {
-                    const ev = this.events[11 - slot];
-                    const col = ev ? (t[ev.colorKey] || t.accent) : t.raised;
-                    return div()
-                      .w(10)
-                      .h(8)
-                      .rounded(2)
-                      .bg(ev ? alpha(col, "cc") : col)
-                      .border_1()
-                      .border_color(ev ? col : t.border);
-                  }))
-              )
-          )
-          .child(
-            v_flex()
               .flex_1()
-              .p(9)
-              .rounded(8)
-              .bg(t.surface)
+              .px(8)
+              .py(6)
+              .gap(6)
+              .rounded(6)
+              .bg(t.background)
               .border_1()
               .border_color(t.border)
-              .gap(7)
-              .when(this.events.length === 0, (el) =>
-                el.child(div().text_size(fs(11.5)).text_color(t.dim).child(s.activityEmpty))
-              )
-              .when(this.events.length > 0, (el) => {
-                const top = this.events.slice(0, 5);
-                const maxMs = Math.max(500, ...top.map((e) => Number(e.ms) || 0));
-                return el.children(top.map((ev, i) => {
-                  const col = t[ev.colorKey] || t.accent;
-                  const pct = ev.ms > 0 ? Math.max(12, Math.min(100, Math.round((ev.ms / maxMs) * 100))) : 35;
-                  const barPx = Math.max(14, Math.round((110 * pct) / 100));
-                  return h_flex()
-                    .id(`swim-${i}`)
-                    .cursor_pointer()
-                    .items_center()
-                    .gap(7)
-                    .on_click((_e, cx) => {
-                      if (ev.kind === "gate") { this.tab = "gates"; cx.notify(); }
-                    })
-                    .child(ev.kind === "gate" ? uiIcon("circle-check", 12, col) : renderProgramIcon(null, ev.tpl, 12, col))
-                    .child(div().w(96).truncate().text_size(fs(11)).text_color(t.foreground).child(ev.label || ev.tag))
-                    .child(
-                      div()
-                        .flex_1()
-                        .h(7)
-                        .rounded(4)
-                        .overflow_hidden()
-                        .bg(t.background)
-                        .child(
-                          div()
-                            .id(`sbar-${i}`)
-                            .h(7)
-                            .w(barPx)
-                            .rounded(4)
-                            .bg(alpha(col, "cc"))
-                            .transition("width", SLIDE_MOTION)
-                        )
-                    )
-                    .child(div().w(42).text_size(fs(10.5)).text_color(t.dim).child(fmtDuration(ev.ms) || ev.tm));
-                }));
-              })
+              .items_center()
+              .child(div().size(7).rounded(4).bg(this.hasAgentsMd ? t.done : t.dim))
+              .child(div().text_size(fs(11.5)).font_medium().text_color(this.hasAgentsMd ? t.foreground : t.dim).child(s.agentsReady))
+          )
+          .child(
+            h_flex()
+              .flex_1()
+              .px(8)
+              .py(6)
+              .gap(6)
+              .rounded(6)
+              .bg(t.background)
+              .border_1()
+              .border_color(t.border)
+              .items_center()
+              .child(div().size(7).rounded(4).bg(this.customStages ? t.accent : t.muted))
+              .child(div().text_size(fs(11.5)).font_medium().text_color(this.customStages ? t.foreground : t.muted).child(this.customStages ? s.customPipe : s.defaultPipe))
           )
       );
   }
 
-  renderGates(t, cx) {
+  renderQuickDispatch(t, cx) {
+    const lang = currentLang();
+    const s = I18N[lang];
+    return v_flex()
+      .p(10)
+      .rounded(9)
+      .bg(t.surface)
+      .border_1()
+      .border_color(t.border)
+      .gap(8)
+      .child(div().text_size(fs(11)).font_semibold().text_color(t.dim).child(s.dispatchTitle))
+      .child(
+        div()
+          .id("dispatch-input-box")
+          .w_full()
+          .h(32)
+          .px(9)
+          .flex()
+          .items_center()
+          .rounded(7)
+          .bg(t.background)
+          .border_1()
+          .border_color(this.typing ? t.accent : t.border)
+          .cursor_text()
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .child(Input.new(this.dispatchInput).h_full().text_size(fs(12)).text_color(t.foreground))
+      )
+      .child(
+        h_flex()
+          .w_full()
+          .gap(5)
+          .children(LAUNCH_ROLES.map((r) =>
+            h_flex()
+              .id(`launch-${r.id}`)
+              .flex_1()
+              .py(5)
+              .px(5)
+              .gap(4)
+              .rounded(6)
+              .cursor_pointer()
+              .items_center()
+              .justify_center()
+              .bg(t.raised)
+              .border_1()
+              .border_color(t.border)
+              .hover((el) => el.bg(t.hover).border_color(roleColor(r.id, t)))
+              .on_click((_e, cx) => this.quickSpawn(r, cx))
+              .on_mouse_down("right", (_e, cx) => this.openTemplatePreview(r.tpl, cx))
+              .child(renderProgramIcon(null, r.tpl, 13, roleColor(r.id, t)))
+              .child(div().text_size(fs(11.5)).font_medium().text_color(t.foreground).child(lang === "zh" ? r.zh : r.en))
+          ))
+      );
+  }
+
+  renderCockpit(t, cx) {
     const s = I18N[currentLang()];
-    const { workers } = this.getWorkspaceTerminals();
+    const { workers, spacePanes } = this.getWorkspaceTerminals();
+    const dockedSet = new Set(spacePanes.map((p) => p.terminal).filter(Boolean));
+    const hasDockedWorkers = workers.some((w) => dockedSet.has(w.address));
+    const now = Date.now();
+    const effectsOn = layoutOptions()?.stage_effects !== "off";
+
     const activeWhitelists = workers.filter((w) => inferRole(w) === "impl").flatMap(parseWhitelist);
     const untracked = this.gitFiles.filter((f) => f.untracked);
-    const results = Object.values(this.gateResults);
-    const passed = results.filter((r) => !r.running && r.code === 0).length;
-    const failed = results.filter((r) => !r.running && r.code !== 0).length;
-    const unver = Math.max(0, this.gates.length - passed - failed);
-    const pct = this.gates.length ? Math.round((passed / this.gates.length) * 100) : 0;
-
     const riskFiles = this.gitFiles
       .map((f) => ({
         ...f,
@@ -1649,16 +1318,120 @@ export default class CaliperDeck extends View {
       }))
       .filter((f) => f.isHighRisk || f.outOfWhitelist || f.untracked);
 
+    const results = Object.values(this.gateResults);
+    const passed = results.filter((r) => !r.running && r.code === 0).length;
+    const failed = results.filter((r) => !r.running && r.code !== 0).length;
+    const pct = this.gates.length ? Math.round((passed / this.gates.length) * 100) : 0;
+
     return v_flex()
       .flex_1()
       .min_h(0)
       .overflow_y_scrollbar()
       .p(12)
-      .gap(12)
-      // 1. Visual Gate Health Bar Card
+      .gap(11)
+      // 1. Task Contract OR Repo Readiness LEDs
+      .child(this.renderContractOrReadiness(t, cx))
+      // 2. Interactive Quick Dispatch Launcher
+      .child(this.renderQuickDispatch(t, cx))
+      // 3. Live Worker Matrix + Studio Grid Controls
       .child(
         v_flex()
-          .p(11)
+          .gap(7)
+          .child(
+            h_flex()
+              .items_center()
+              .justify_between()
+              .child(div().text_size(fs(11)).font_semibold().text_color(t.dim).child(s.workersTitle(workers.length)))
+              .when(workers.length > 0, (el) =>
+                el.child(
+                  h_flex()
+                    .gap(4)
+                    .child(this.miniBtn("tile-grid", s.tileGrid, t, () => this.tileAllWorkers(), "layers"))
+                    .when(hasDockedWorkers, (r) => r.child(this.miniBtn("park-grid", s.parkAll, t, () => this.parkAllWorkers(), "pin-off")))
+                )
+              )
+          )
+          .when(workers.length === 0, (el) =>
+            el.child(
+              h_flex()
+                .px(10)
+                .py(8)
+                .gap(7)
+                .rounded(8)
+                .bg(t.surface)
+                .border_1()
+                .border_color(t.border)
+                .items_center()
+                .child(div().size(6).rounded(3).bg(t.dim))
+                .child(div().text_size(fs(11.5)).text_color(t.dim).child(s.idleWorkers))
+            )
+          )
+          .children(workers.map((w) => {
+            const role = inferRole(w);
+            const col = roleColor(role, t);
+            const wl = parseWhitelist(w);
+            const brief = w.labels?.["caliper.brief"];
+            const elapsed = w.since ? elapsedLabel(now - w.since) : "";
+            const isWorking = w.status === "working";
+            const stuckIdle = w.status === "idle" && (w.turn === 0 || w.turn === undefined) && w.since && (now - w.since > 20000);
+            return h_flex()
+              .id(`wk-${w.address}`)
+              .overflow_hidden()
+              .rounded(8)
+              .bg(isWorking ? alpha(col, "12") : t.surface)
+              .border_1()
+              .border_color(stuckIdle || w.status === "blocked" ? t.blocked : isWorking ? alpha(col, "80") : t.border)
+              .child(
+                div()
+                  .w(3)
+                  .flex_none()
+                  .bg(stuckIdle || w.status === "blocked" ? t.blocked : statusColor(w.status, t))
+                  .when(isWorking && effectsOn, (b) => b.loop("opacity", { from: 0.35, to: 1, period: 1000 }))
+              )
+              .child(
+                v_flex()
+                  .flex_1()
+                  .px(10)
+                  .py(8)
+                  .gap(6)
+                  .child(
+                    h_flex()
+                      .items_center()
+                      .justify_between()
+                      .child(
+                        h_flex()
+                          .items_center()
+                          .gap(6)
+                          .child(renderProgramIcon(w.program, w.template || w.app, 14, col))
+                          .child(div().text_size(fs(12)).font_semibold().text_color(t.foreground).child(w.name || w.address))
+                          .child(this.badge(role.toUpperCase(), col))
+                      )
+                      .child(
+                        h_flex()
+                          .items_center()
+                          .gap(4)
+                          .when(Boolean(elapsed), (r) => r.child(uiIcon("clock", 11, t.dim)))
+                          .child(div().text_size(fs(11)).text_color(t.dim).child(elapsed || inferTier(w)))
+                      )
+                  )
+                  .when(stuckIdle, (row) => row.child(div().text_size(fs(11)).font_medium().text_color(t.blocked).child(s.stuckWarn)))
+                  .when(wl.length > 0, (row) => row.child(div().text_size(fs(11)).text_color(t.muted).child(`${s.whitelist}: ${wl.slice(0, 3).join(", ")}`)))
+                  .child(
+                    h_flex()
+                      .gap(4)
+                      .child(this.miniBtn(`pk-${w.address}`, s.peek, t, () => run("terminal.peek", { terminal: w.address }), "search"))
+                      .child(this.miniBtn(`sp-${w.address}`, s.split, t, () => run("terminal.keep", { terminal: w.address, place: "right" }), "pin"))
+                      .when(Boolean(brief), (r) => r.child(this.miniBtn(`br-${w.address}`, s.brief, t, () => this.openBriefPreview(brief), "file-text")))
+                      .when(isWorking, (r) => r.child(this.miniBtn(`st-${w.address}`, s.stop, t, () => hc(["interrupt", w.address]), "x")))
+                      .when(w.status === "done" || w.status === "idle", (r) => r.child(this.miniBtn(`cl-${w.address}`, s.clean, t, (_e, cx) => this.cleanWorker(w.address, cx), "check")))
+                  )
+              );
+          }))
+      )
+      // 4. Hardware LED Gate Matrix + Smart Risk Strip
+      .child(
+        v_flex()
+          .p(10)
           .rounded(9)
           .bg(t.surface)
           .border_1()
@@ -1672,113 +1445,113 @@ export default class CaliperDeck extends View {
                 h_flex()
                   .items_center()
                   .gap(6)
-                  .child(uiIcon("circle-check", 14, failed > 0 ? t.blocked : passed > 0 ? t.done : t.dim))
-                  .child(div().text_size(fs(12)).font_semibold().text_color(t.foreground).child(s.gatesHealth))
+                  .child(uiIcon("circle-check", 13, failed > 0 ? t.blocked : passed > 0 ? t.done : t.dim))
+                  .child(div().text_size(fs(11)).font_semibold().text_color(t.dim).child(s.gatesTitle))
               )
-              .child(div().text_size(fs(12.5)).font_semibold().text_color(failed > 0 ? t.blocked : passed > 0 ? t.done : t.muted).child(`${pct}%`))
+              .child(div().text_size(fs(12)).font_semibold().text_color(failed > 0 ? t.blocked : passed > 0 ? t.done : t.dim).child(`${pct}%`))
           )
           .child(this.healthBar(passed, failed, this.gates.length, t))
-          .child(
-            h_flex()
-              .justify_between()
-              .child(this.badge(`${s.mPass} ${passed}`, passed > 0 ? t.done : t.dim))
-              .child(this.badge(`${s.mFail} ${failed}`, failed > 0 ? t.blocked : t.dim))
-              .child(this.badge(`${s.mUnver} ${unver}`, t.dim))
-          )
-      )
-      // 2. Objective Gates List
-      .child(
-        v_flex()
-          .gap(7)
-          .child(div().text_size(fs(11)).font_medium().text_color(t.dim).child(s.gatesTitle))
-          .when(this.gates.length === 0, (el) =>
-            el.child(div().p(11).rounded(8).bg(t.surface).border_1().border_color(t.border).text_size(fs(12)).text_color(t.muted).child(s.noGatesHint))
-          )
+          .when(this.gates.length === 0, (el) => el.child(div().text_size(fs(11.5)).text_color(t.dim).child(s.noGates)))
           .children(this.gates.map((g) => {
             const r = this.gateResults[g.id];
-            const statusText = !r ? s.unverified : r.running ? s.gateRunning : r.code === 0 ? `EXIT 0 · ${r.ms}ms` : `EXIT ${r.code}`;
-            const badgeColor = !r ? t.dim : r.running ? t.working : r.code === 0 ? t.done : t.blocked;
+            const ledCol = !r ? t.dim : r.running ? t.working : r.code === 0 ? t.done : t.blocked;
+            const statusText = !r ? s.unverified : r.running ? s.running : r.code === 0 ? "EXIT 0" : `EXIT ${r.code}`;
             const expanded = this.expandedGate === g.id;
-
             return v_flex()
-              .id(`gate-card-${g.id}`)
-              .p(10)
-              .rounded(8)
-              .bg(r && !r.running && r.code !== 0 ? alpha(t.blocked, "10") : t.surface)
-              .border_1()
-              .border_color(r && !r.running && r.code !== 0 ? alpha(t.blocked, "80") : t.border)
-              .gap(6)
+              .id(`gl-${g.id}`)
+              .gap(5)
               .child(
                 h_flex()
                   .items_center()
                   .justify_between()
                   .gap(6)
                   .child(
-                    div()
-                      .id(`gate-toggle-${g.id}`)
+                    h_flex()
+                      .id(`gt-${g.id}`)
+                      .flex_1()
+                      .min_w(0)
                       .cursor_pointer()
-                      .text_size(fs(12.5))
-                      .font_medium()
-                      .text_color(t.foreground)
+                      .items_center()
+                      .gap(7)
                       .on_click((_e, cx) => { this.expandedGate = expanded ? null : g.id; cx.notify(); })
-                      .child(g.label)
+                      .child(
+                        div()
+                          .size(7)
+                          .rounded(4)
+                          .flex_none()
+                          .bg(!r ? t.raised : ledCol)
+                          .border_1()
+                          .border_color(ledCol)
+                          .when(Boolean(r?.running) && effectsOn, (d) => d.loop("opacity", { from: 0.25, to: 1, period: 600 }))
+                      )
+                      .child(div().truncate().text_size(fs(12)).text_color(t.foreground).child(g.label))
                   )
                   .child(
                     h_flex()
                       .items_center()
-                      .gap(6)
-                      .child(this.badge(statusText, badgeColor))
-                      .child(this.miniBtn(`run-${g.id}`, s.run, t, (_e, cx) => this.runGate(g, cx)))
+                      .gap(5)
+                      .child(this.badge(statusText, ledCol))
+                      .child(this.miniBtn(`rg-${g.id}`, s.run, t, (_e, cx) => this.runGate(g, cx)))
                   )
               )
-              .child(div().text_size(fs(11)).text_color(t.dim).child(g.cmd))
               .when(expanded && Boolean(r?.output), (el) =>
-                el.child(div().p(9).rounded(6).bg(t.background).border_1().border_color(t.border).text_size(fs(11)).text_color(t.foreground).child(r.output))
+                el.child(div().p(8).rounded(6).bg(t.background).border_1().border_color(t.border).text_size(fs(11)).text_color(t.foreground).child(r.output))
               );
           }))
       )
-      // 3. Caliper Risk & Scope Guard
+      // 5. Smart Risk Strip (1 green line when clean; expands ONLY on real risk!)
       .child(
         v_flex()
-          .gap(7)
-          .child(
-            h_flex()
-              .items_center()
-              .justify_between()
-              .child(div().text_size(fs(11)).font_medium().text_color(t.dim).child(s.riskGuardTitle(riskFiles.length)))
-              .when(untracked.length > 0, (el) =>
-                el.child(this.miniBtn("git-add-n", `git add -N (${untracked.length})`, t, (_e, cx) => this.stageIntentNewFiles(cx)))
-              )
-          )
-          .when(untracked.length > 0, (el) =>
-            el.child(div().px(10).py(8).rounded(7).bg(alpha(t.working, "14")).border_1().border_color(alpha(t.working, "70")).text_size(fs(11.5)).text_color(t.working).child(s.untrackedWarn(untracked.length)))
-          )
+          .gap(6)
           .when(riskFiles.length === 0, (el) =>
-            el.child(div().p(11).rounded(8).bg(t.surface).border_1().border_color(t.border).text_size(fs(11.5)).text_color(t.muted).child(s.riskGuardClean))
+            el.child(
+              h_flex()
+                .px(10)
+                .py(7)
+                .gap(7)
+                .rounded(8)
+                .bg(alpha(t.done, "12"))
+                .border_1()
+                .border_color(alpha(t.done, "40"))
+                .items_center()
+                .child(uiIcon("check", 12, t.done))
+                .child(div().text_size(fs(11.5)).text_color(t.done).child(s.riskClean))
+            )
           )
           .when(riskFiles.length > 0, (el) =>
             el.child(
               v_flex()
-                .rounded(8)
+                .p(10)
+                .rounded(9)
                 .bg(t.surface)
                 .border_1()
-                .border_color(t.border)
-                .children(riskFiles.slice(0, 20).map((f, idx) =>
+                .border_color(alpha(t.working, "60"))
+                .gap(6)
+                .when(untracked.length > 0, (b) =>
+                  b.child(
+                    h_flex()
+                      .items_center()
+                      .justify_between()
+                      .gap(6)
+                      .child(div().text_size(fs(11)).text_color(t.working).child(s.untrackedWarn(untracked.length)))
+                      .child(this.miniBtn("add-n", `git add -N`, t, (_e, cx) => this.stageIntentNewFiles(cx)))
+                  )
+                )
+                .children(riskFiles.slice(0, 8).map((f, idx) =>
                   h_flex()
                     .id(`rf-${idx}`)
-                    .px(10)
-                    .py(7)
+                    .py(3)
                     .when(idx > 0, (row) => row.border_t(1).border_color(t.border))
                     .items_center()
                     .justify_between()
                     .gap(6)
-                    .child(div().text_size(fs(11.5)).text_color(t.foreground).child(f.path))
+                    .child(div().truncate().text_size(fs(11.5)).text_color(t.foreground).child(f.path))
                     .child(
                       h_flex()
                         .gap(4)
-                        .when(f.isHighRisk, (row) => row.child(this.badge(s.highRisk, t.blocked)))
-                        .when(f.outOfWhitelist, (row) => row.child(this.badge(s.outScope, t.working)))
-                        .when(f.untracked, (row) => row.child(this.badge(s.untrackedTag, t.accent)))
+                        .when(f.isHighRisk, (r) => r.child(this.badge(s.highRisk, t.blocked)))
+                        .when(f.outOfWhitelist, (r) => r.child(this.badge(s.outScope, t.working)))
+                        .when(f.untracked, (r) => r.child(this.badge(s.untrackedTag, t.accent)))
                     )
                 ))
             )
@@ -1800,7 +1573,6 @@ export default class CaliperDeck extends View {
       .overflow_y_scrollbar()
       .p(12)
       .gap(12)
-      // 1. Visual Context Cards (2x2 with icons)
       .child(
         v_flex()
           .gap(7)
@@ -1808,7 +1580,7 @@ export default class CaliperDeck extends View {
             h_flex()
               .items_center()
               .justify_between()
-              .child(div().text_size(fs(11)).font_medium().text_color(t.dim).child(s.handoffSummaryTitle))
+              .child(div().text_size(fs(11)).font_semibold().text_color(t.dim).child(s.handoffSummaryTitle))
               .when(Boolean(this.handoffStatus), (el) => el.child(this.badge(this.handoffStatus, t.accent)))
           )
           .child(
@@ -1824,7 +1596,6 @@ export default class CaliperDeck extends View {
               .child(this.metricCard("terminal", s.handoffChildren, workers.length, workers.length > 0 ? t.accent : t.muted, t))
           )
       )
-      // 2. Visual Gate Health Strip inside Handoff
       .child(
         v_flex()
           .p(10)
@@ -1845,24 +1616,13 @@ export default class CaliperDeck extends View {
               .child(this.showRawSnapshot ? s.rawSnapshotHide : s.rawSnapshotShow)
           )
           .when(this.showRawSnapshot, (el) =>
-            el.child(
-              div()
-                .p(9)
-                .rounded(6)
-                .bg(t.background)
-                .border_1()
-                .border_color(t.border)
-                .text_size(fs(11.5))
-                .text_color(t.foreground)
-                .child(this.buildHandoffText())
-            )
+            el.child(div().p(9).rounded(6).bg(t.background).border_1().border_color(t.border).text_size(fs(11.5)).text_color(t.foreground).child(this.buildHandoffText()))
           )
       )
-      // 3. Recent Spilled Briefs
       .child(
         v_flex()
           .gap(7)
-          .child(div().text_size(fs(11)).font_medium().text_color(t.dim).child(s.recentBriefsTitle(this.recentBriefs.length)))
+          .child(div().text_size(fs(11)).font_semibold().text_color(t.dim).child(s.recentBriefsTitle(this.recentBriefs.length)))
           .when(this.recentBriefs.length === 0, (el) =>
             el.child(div().p(11).rounded(8).bg(t.surface).border_1().border_color(t.border).text_size(fs(11.5)).text_color(t.dim).child(s.noBriefs))
           )
@@ -1905,17 +1665,6 @@ export default class CaliperDeck extends View {
     const { workers } = this.getWorkspaceTerminals();
     const doneCount = workers.filter((w) => w.status === "done" || w.status === "idle").length;
 
-    if (this.tab === "gates") {
-      return h_flex()
-        .w_full()
-        .px(12)
-        .py(8)
-        .gap(6)
-        .bg(t.chrome)
-        .border_t(1)
-        .border_color(t.border)
-        .child(this.btn("ft-run-all", this.runningGates ? s.running : s.runAll, t, (_e, cx) => this.runAllGates(cx), true, true, "circle-check"));
-    }
     if (this.tab === "handoff") {
       return h_flex()
         .w_full()
@@ -1937,9 +1686,8 @@ export default class CaliperDeck extends View {
       .bg(t.chrome)
       .border_t(1)
       .border_color(t.border)
-      .child(this.btn("ft-gates", s.runGates, t, (_e, cx) => { this.tab = "gates"; this.runAllGates(cx); }, true, true, "circle-check"))
-      .child(this.btn("ft-clean", s.cleanDone(doneCount), t, (_e, cx) => this.cleanDoneWorkers(cx), false, true))
-      .child(this.btn("ft-handoff", s.handoff, t, (_e, cx) => { this.tab = "handoff"; this.refreshHandoff(cx); }, false, false));
+      .child(this.btn("ft-gates", this.runningGates ? s.running : s.runAll, t, (_e, cx) => this.runAllGates(cx), true, true, "circle-check"))
+      .child(this.btn("ft-clean", s.cleanDone(doneCount), t, (_e, cx) => this.cleanDoneWorkers(cx), false, true));
   }
 
   render(cx) {
@@ -1950,8 +1698,7 @@ export default class CaliperDeck extends View {
       .text_color(t.foreground)
       .track_focus(this.handle)
       .child(this.renderHeader(t, cx))
-      .when(this.tab === "pipeline", (el) => el.child(this.renderPipeline(t, cx)))
-      .when(this.tab === "gates", (el) => el.child(this.renderGates(t, cx)))
+      .when(this.tab === "cockpit", (el) => el.child(this.renderCockpit(t, cx)))
       .when(this.tab === "handoff", (el) => el.child(this.renderHandoff(t, cx)))
       .child(this.renderFooter(t, cx));
   }

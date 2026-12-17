@@ -1,4 +1,5 @@
 .DS_Store
 Thumbs.db
 *.png
+!preview.png
 *.log

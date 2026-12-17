@@ -5,40 +5,40 @@
     "caliper-links"
   ],
   "options": {
-    "deck_width": {
+    "caliper_bar": {
       "kind": "choice",
-      "label": "Deck width",
-      "description": "Default width of the Caliper Deck drawer.",
-      "default": "380",
-      "choices": [
-        { "value": "320", "label": "Compact (320px)" },
-        { "value": "380", "label": "Standard (380px)" },
-        { "value": "460", "label": "Wide (460px)" }
-      ],
-      "set": {
-        "320": { "panel": { "size": { "px": 320 } } },
-        "380": { "panel": { "size": { "px": 380 } } },
-        "460": { "panel": { "size": { "px": 460 } } }
-      }
-    },
-    "caliper_status": {
-      "kind": "choice",
-      "label": "Caliper status bar",
-      "description": "Show or hide the bottom Caliper pipeline and gate status bar.",
+      "label": "Caliper vernier bar",
+      "description": "Show or hide the top precision vernier scale & Studio mode bar.",
       "default": "show",
       "choices": [
         { "value": "show", "label": "Shown" },
         { "value": "hide", "label": "Hidden" }
       ],
       "set": {
-        "show": { "caliper-status": { "hidden": false } },
-        "hide": { "caliper-status": { "hidden": true } }
+        "show": { "caliper-bar": { "hidden": false } },
+        "hide": { "caliper-bar": { "hidden": true } }
+      }
+    },
+    "deck_width": {
+      "kind": "choice",
+      "label": "Cockpit width",
+      "description": "Default width of the right-side Mission Caliper cockpit.",
+      "default": "390",
+      "choices": [
+        { "value": "340", "label": "Compact (340px)" },
+        { "value": "390", "label": "Standard (390px)" },
+        { "value": "460", "label": "Wide (460px)" }
+      ],
+      "set": {
+        "340": { "panel": { "size": { "px": 340 } } },
+        "390": { "panel": { "size": { "px": 390 } } },
+        "460": { "panel": { "size": { "px": 460 } } }
       }
     },
     "stage_effects": {
       "kind": "choice",
-      "label": "Pipeline signal flow",
-      "description": "Animate the vertical signal-flow connectors and active stage spinner.",
+      "label": "Instrument animations",
+      "description": "Animate vernier cursor, spinners, LED pulses, and active worker glow.",
       "default": "on",
       "choices": [
         { "value": "on", "label": "On" },
@@ -206,6 +206,14 @@
           }
         },
         {
+          "id": "caliper-bar",
+          "type": "block",
+          "size": { "px": 42 },
+          "content": {
+            "mod": "caliper-bar"
+          }
+        },
+        {
           "id": "work-body",
           "type": "row",
           "resizable": false,
@@ -256,8 +264,8 @@
                   "id": "panel",
                   "type": "column",
                   "hidden": false,
-                  "size": { "px": 380 },
-                  "min": 280,
+                  "size": { "px": 390 },
+                  "min": 300,
                   "max": 760,
                   "padding": [1, 0],
                   "children": [
@@ -304,12 +312,10 @@
           ]
         },
         {
-          "id": "caliper-status",
-          "type": "block",
-          "size": { "px": 32 },
-          "content": {
-            "mod": "caliper-status"
-          }
+          "id": "work-bottom",
+          "type": "row",
+          "size": { "px": 8 },
+          "children": []
         }
       ]
     }

@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 
 $repoSlug = 'kovarit/caliper-herdr-ui'
 $herdrAppHome = if ($env:HERDR_APP_HOME) { $env:HERDR_APP_HOME } else { Join-Path $env:USERPROFILE '.config\herdr-app' }
-$managedMods = @('caliper-deck', 'caliper-status', 'caliper-links')
+$managedMods = @('caliper-bar', 'caliper-deck', 'caliper-links')
 $tempDir = $null
 
 if ($Uninstall) {

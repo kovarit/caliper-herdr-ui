@@ -4,7 +4,7 @@ set -euo pipefail
 REPO_SLUG="kovarit/caliper-herdr-ui"
 REF="${CALIPER_UI_REF:-main}"
 HERDR_APP_HOME="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
-MANAGED_MODS=(caliper-deck caliper-status caliper-links)
+MANAGED_MODS=(caliper-bar caliper-deck caliper-links)
 SWITCH_LAYOUT=0
 UNINSTALL=0
 
