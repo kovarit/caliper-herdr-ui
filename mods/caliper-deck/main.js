@@ -2,17 +2,38 @@
 // Modules: Task Contract (<git-dir>/caliper-run.json + repo readiness LEDs), Interactive Quick Dispatch (hc run),
 // Live Worker Matrix + Studio Grid tiling, Hardware LED Gate Matrix & Smart Risk Guard, Graphical Handoff.
 
-import { View, div, svg, image } from "gpui-kit";
+import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import {
   spaces, panes, terminals, focused, home, settings,
   theme, run, hc, exec, readTextFile, writeTextFile, watchFolder,
   shared, setShared, notify, playSound, openOverlay,
-  window, checking, nextCommand, layoutOptions,
+  window as appWindow, checking, nextCommand, layoutOptions,
 } from "herdr";
 
 const CHROME_ICON = (name) => `mods/workspace-chrome/${name}.svg`;
 const SLIDE_MOTION = { duration: 240, easing: "ease-out" };
+
+// Pre-built immutable GPU vector paths for smooth Bezier pipeline flow & gradient overlays (zero per-frame alloc)
+const PATH_RECT = PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
+const PATH_TRUNK_FULL = PathBuilder.stroke(1.75).move_to(12, "0%").line_to(12, "100%").build();
+const PATH_CURVE_CORE = PathBuilder.stroke(1.75).move_to(12, "0%").line_to(12, "22%").cubic_bezier_to(28, "50%", 12, "48%", 18, "50%").build();
+const PATH_CURVE_GLOW = PathBuilder.stroke(5.5).move_to(12, "0%").line_to(12, "22%").cubic_bezier_to(28, "50%", 12, "48%", 18, "50%").build();
+const PATH_CURVE_CONT = PathBuilder.stroke(1.75).move_to(12, "0%").line_to(12, "100%").build();
+
+const pathLayer = (path, bg) => globalThis.window.paint_path(path, bg).absolute().top(0).left(0).size_full();
+const gradientLayer = (angle, fromCol, toCol) => pathLayer(PATH_RECT, Background.linear_gradient(angle, fromCol, toCol));
+
+// True chromatic palette from active Herdr theme (avoids dull monochrome slate-blue mud)
+function pal(t) {
+  return {
+    green: t.ansi2 || t.done,
+    amber: t.working || t.ansi3 || t.accent,
+    cyan: t.ansi6 || t.accent,
+    violet: t.ansi5 || t.accent,
+    red: t.blocked || t.ansi1,
+  };
+}
 
 function alpha(hex, aa) {
   if (typeof hex !== "string" || !hex.startsWith("#")) return hex;
@@ -21,14 +42,22 @@ function alpha(hex, aa) {
   return hex;
 }
 
-function uiScale() {
+let _frameScale = 1;
+let _frameLang = "zh";
+
+function refreshFrameCache() {
   const s = settings() || {};
   const zoom = Number(s.zoom) || 1;
   const raw = Number(s.ui_font_size);
   const logicalBase = raw > 0 ? (raw > 14.5 && zoom > 1.05 ? raw / zoom : raw) : 13;
-  return Math.max(0.92, Math.min(1.25, logicalBase / 13));
+  _frameScale = Math.max(0.92, Math.min(1.25, logicalBase / 13));
+  _frameLang = shared("caliper.lang") === "en" ? "en" : "zh";
 }
-const fs = (px) => Math.round(px * uiScale() * 10) / 10;
+
+function uiScale() {
+  return _frameScale;
+}
+const fs = (px) => Math.round(px * _frameScale * 10) / 10;
 
 function uiIcon(name, size, color) {
   return svg(CHROME_ICON(name)).size(Math.round(size * uiScale())).flex_none().text_color(color);
@@ -257,12 +286,6 @@ function activeContext() {
   return { space, focused: f, pane, cwd, on };
 }
 
-function inferRoleBadge(t) {
-  const lbl = t.labels?.["caliper.role"] || t.labels?.role;
-  if (lbl) return String(lbl).trim().toUpperCase();
-  return inferRole(t).toUpperCase();
-}
-
 function inferRole(t, customStages = null) {
   const raw = String(t.labels?.["caliper.role"] || t.labels?.role || "").trim().toLowerCase();
   if (raw && Array.isArray(customStages)) {
@@ -270,12 +293,35 @@ function inferRole(t, customStages = null) {
     if (customHit) return customHit.id;
   }
   const src = raw || `${t.template || ""} ${t.name || ""}`.toLowerCase();
-  if (/(^|[-_:\s])(search|recon)\b/.test(src) || src.includes("search")) return "search";
-  if (/(^|[-_:\s])arch\b/.test(src) || src.includes("arch")) return "arch";
-  if (/(^|[-_:\s])review\b/.test(src) || src.includes("review")) return "review";
-  if (/(^|[-_:\s])impl\b/.test(src) || src.includes("impl")) return "impl";
+  if (/(^|[-_:\s])(search|recon|scan)\b/.test(src) || src.includes("search") || src.includes("recon")) return "search";
+  if (/(^|[-_:\s])(arch|design|plan)\b/.test(src) || src.includes("arch")) return "arch";
+  if (/(^|[-_:\s])(review|rev|audit)\b/.test(src) || src.includes("review") || src.includes("audit")) return "review";
+  if (/(^|[-_:\s])(impl|build|fix|w\d[a-z]?)\b/.test(src) || src.includes("impl")) return "impl";
   if (/(^|[-_:\s])gate\b/.test(src)) return "gate";
   return raw ? (raw.split(/[-_:\s]/)[0] || raw) : "worker";
+}
+
+function formatWorkerStageChip(w, role, lang) {
+  const zh = lang === "zh";
+  const STAGE_NAMES = {
+    search: zh ? "调研" : "Recon",
+    arch: zh ? "挑刺" : "Arch",
+    impl: zh ? "施工" : "Impl",
+    review: zh ? "审查" : "Review",
+    gate: zh ? "门禁" : "Gate",
+    worker: zh ? "任务" : "Task",
+  };
+  const baseLabel = STAGE_NAMES[role] || role.toUpperCase();
+  const rawLbl = String(w.labels?.["caliper.role"] || w.labels?.role || "").trim();
+  const nameLower = String(w.name || "").trim().toLowerCase();
+  // Avoid redundant duplication like `rev-drv [REV-DRV]`; only show wave suffix if it adds new info
+  if (rawLbl && rawLbl.toLowerCase() !== nameLower && !nameLower.startsWith(rawLbl.toLowerCase())) {
+    const suffix = rawLbl.replace(/^(impl|review|rev|search|recon|arch)[-_:\s]*/i, "").trim();
+    if (suffix && !nameLower.includes(suffix.toLowerCase())) {
+      return `${baseLabel} · ${suffix.toUpperCase()}`;
+    }
+  }
+  return baseLabel;
 }
 
 function inferTier(t) {
@@ -302,17 +348,19 @@ function elapsedLabel(ms) {
 }
 
 function statusColor(status, t) {
-  if (status === "working") return t.working;
-  if (status === "blocked" || status === "error") return t.blocked;
-  if (status === "done") return t.done;
+  const p = pal(t);
+  if (status === "working") return p.amber;
+  if (status === "blocked" || status === "error") return p.red;
+  if (status === "done") return p.green;
   return t.idle;
 }
 
 function roleColor(role, t) {
-  if (role === "search") return t.ansi6 || t.accent;
-  if (role === "arch") return t.ansi5 || t.accent;
-  if (role === "impl") return t.working;
-  if (role === "review") return t.done;
+  const p = pal(t);
+  if (role === "search") return p.cyan;
+  if (role === "arch") return p.violet;
+  if (role === "impl") return p.amber;
+  if (role === "review") return p.green;
   return t.accent;
 }
 
@@ -434,7 +482,7 @@ function psPathPreamble(pathStr) {
 }
 
 async function ensureDir(dirPath, cwd) {
-  const plat = window()?.platform;
+  const plat = appWindow()?.platform;
   if (plat === "windows") {
     await exec("powershell.exe", ["-NoProfile", "-Command", `${psPathPreamble(dirPath)}[System.IO.Directory]::CreateDirectory($p) | Out-Null`], { cwd });
   } else {
@@ -505,6 +553,7 @@ export default class CaliperDeck extends View {
     this.alerted = new Set();
     this.watch = null;
     this.barWidth = 330;
+    this._lastSummaryJson = "";
 
     if (checking()) return;
 
@@ -537,15 +586,19 @@ export default class CaliperDeck extends View {
     });
 
     this.syncRepo(cx, true);
+    let tickCount = 0;
 
-    cx.timer.every(3500, (cx) => {
-      if (window()?.visible === false) return;
-      this.checkAlerts();
+    cx.timer.every(450, (cx) => {
+      if (appWindow()?.visible === false) return;
+      tickCount++;
       const { cwd, on } = activeContext();
       const nextKey = JSON.stringify([on ?? null, cwd]);
       if (cwd && nextKey !== this.contextKey) {
         this.syncRepo(cx, true);
-      } else {
+        return;
+      }
+      if (tickCount % 7 === 0) {
+        this.checkAlerts();
         this.publishSharedState();
         cx.notify();
       }
@@ -577,7 +630,7 @@ export default class CaliperDeck extends View {
         state.pending = pending;
         const changed = await pending;
         if (this.watch !== state || this.repoGen !== gen || !changed?.length) break;
-        if (window()?.visible !== false) {
+        if (appWindow()?.visible !== false) {
           const normChanged = changed.map((p) => String(p).replace(/\\/g, "/").toLowerCase());
           const normRoot = cwd.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
           const rootBatch = normChanged.some((p) => p.replace(/\/+$/, "") === normRoot);
@@ -591,6 +644,8 @@ export default class CaliperDeck extends View {
           if (this.repoGen !== gen) break;
           this.publishSharedState();
           cx.notify();
+          // Throttle watch loop during heavy compiler/build bursts (prevents CPU/render starvation)
+          await cx.sleep(1200);
         }
       }
     });
@@ -747,7 +802,7 @@ export default class CaliperDeck extends View {
       if (!gitDir) { this.recentBriefs = []; return; }
       const sep = cwd.includes("\\") ? "\\" : "/";
       const briefDir = `${gitDir}${sep}caliper-briefs`;
-      const plat = window()?.platform;
+      const plat = appWindow()?.platform;
       const res = plat === "windows" && !on
         ? await exec("powershell.exe", ["-NoProfile", "-Command", `${psPathPreamble(briefDir)}if (Test-Path -LiteralPath $p) { Get-ChildItem -LiteralPath $p -Filter '*.md' -File | Sort-Object LastWriteTime -Descending | Select-Object -First 6 -ExpandProperty FullName }`], { cwd, on })
         : await exec("sh", ["-c", 'ls -t -- "$1"/*.md 2>/dev/null | head -n 6', "_", briefDir], { cwd, on });
@@ -841,7 +896,7 @@ export default class CaliperDeck extends View {
       return r.code === 0 ? "pass" : "fail";
     });
     const results = this.gates.map((g) => this.gateResults[g.id]).filter(Boolean);
-    setShared("caliper.summary", {
+    const nextSummary = {
       stages,
       custom: Boolean(this.customStages),
       gateLeds,
@@ -850,7 +905,12 @@ export default class CaliperDeck extends View {
       gateFailed: results.filter((r) => !r.running && r.code !== 0).length,
       working: workers.filter((w) => w.status === "working").length,
       blocked: workers.filter((w) => w.status === "blocked" || w.status === "error").length,
-    });
+    };
+    const sig = JSON.stringify(nextSummary);
+    if (sig !== this._lastSummaryJson) {
+      this._lastSummaryJson = sig;
+      setShared("caliper.summary", nextSummary);
+    }
   }
 
   checkAlerts() {
@@ -1063,7 +1123,7 @@ export default class CaliperDeck extends View {
 
   openTemplatePreview(tplName, cx) {
     const { cwd } = activeContext();
-    const plat = window()?.platform;
+    const plat = appWindow()?.platform;
     const h = home();
     const candidates = plat === "windows"
       ? [`${h}\\AppData\\Roaming\\herdr-core\\templates\\${tplName}.md`, cwd ? `${cwd}\\herdr-templates\\${tplName}.md` : null].filter(Boolean)
@@ -1400,19 +1460,38 @@ export default class CaliperDeck extends View {
       .child(text);
   }
 
+  ghostBtn(id, text, t, onClick, iconName = null, accentColor = null) {
+    return h_flex()
+      .id(id)
+      .px(6)
+      .py(3)
+      .gap(4)
+      .rounded(5)
+      .cursor_pointer()
+      .items_center()
+      .text_size(fs(11))
+      .font_medium()
+      .text_color(accentColor ? alpha(accentColor, "CC") : t.muted)
+      .hover((el) => el.bg(accentColor ? alpha(accentColor, "1C") : t.hover).text_color(accentColor || t.foreground))
+      .on_click(onClick)
+      .when(Boolean(iconName), (el) => el.child(uiIcon(iconName, 11, accentColor ? alpha(accentColor, "CC") : t.dim)))
+      .child(text);
+  }
+
   healthBar(passed, failed, total, t) {
+    const p = pal(t);
     const safeTotal = Math.max(1, total);
     const passW = Math.round((this.barWidth * passed) / safeTotal);
     const failW = Math.round((this.barWidth * failed) / safeTotal);
     return h_flex()
       .w_full()
-      .h(6)
+      .h(5)
       .rounded(3)
       .overflow_hidden()
       .bg(t.background)
       .on_size_change((sz) => { if (sz?.width > 40) this.barWidth = Math.round(sz.width); })
-      .child(div().id("hb-pass").h(6).w(passW).bg(t.done).transition("width", SLIDE_MOTION))
-      .child(div().id("hb-fail").h(6).w(failW).bg(t.blocked).transition("width", SLIDE_MOTION));
+      .child(div().id("hb-pass").h(5).w(passW).bg(p.green).transition("width", SLIDE_MOTION))
+      .child(div().id("hb-fail").h(5).w(failW).bg(p.red).transition("width", SLIDE_MOTION));
   }
 
   metricCard(iconName, label, value, color, t) {
@@ -1436,7 +1515,7 @@ export default class CaliperDeck extends View {
   }
 
   renderHeader(t, cx) {
-    const s = I18N[currentLang()];
+    const s = I18N[_frameLang];
     return h_flex()
       .w_full()
       .px(12)
@@ -1484,7 +1563,8 @@ export default class CaliperDeck extends View {
   }
 
   renderContractOrReadiness(t, cx) {
-    const s = I18N[currentLang()];
+    const s = I18N[_frameLang];
+    const p = pal(t);
     const rc = this.runContract;
 
     if (rc) {
@@ -1492,12 +1572,16 @@ export default class CaliperDeck extends View {
       const p1 = Number(rc.p1 || 0);
       const wl = Array.isArray(rc.whitelist) ? rc.whitelist : [];
       return v_flex()
+        .relative()
+        .overflow_hidden()
         .p(11)
-        .rounded(9)
-        .bg(alpha(t.accent, "10"))
+        .rounded(10)
+        .shadow_xs()
+        .bg(t.surface)
         .border_1()
-        .border_color(alpha(t.accent, "55"))
+        .border_color(alpha(t.accent, "45"))
         .gap(8)
+        .child(gradientLayer(135, alpha(t.accent, "1E"), alpha(t.surface, "00")))
         .child(
           h_flex()
             .items_center()
@@ -1506,20 +1590,19 @@ export default class CaliperDeck extends View {
               h_flex()
                 .items_center()
                 .gap(6)
-                .child(div().size(7).rounded(4).bg(t.accent))
-                .child(div().text_size(fs(11)).font_semibold().text_color(t.accent).child(s.contractTitle))
+                .child(div().size(6).rounded(3).bg(t.accent))
+                .child(div().text_size(fs(10.5)).font_semibold().text_color(t.accent).child(s.contractTitle))
             )
             .when(Boolean(rc.playbook), (el) => el.child(this.badge(String(rc.playbook), t.accent)))
         )
         .when(Boolean(rc.goal), (el) =>
           el.child(div().text_size(fs(12.5)).font_semibold().text_color(t.foreground).child(String(rc.goal)))
         )
-        // Precision P0 / P1 / Baseline Instrument Counters
         .child(
           h_flex()
             .gap(6)
-            .child(this.metricCard("x", "P0", p0, p0 > 0 ? t.blocked : t.done, t))
-            .child(this.metricCard("clock", "P1", p1, p1 > 0 ? t.working : t.done, t))
+            .child(this.metricCard("x", "P0", p0, p0 > 0 ? p.red : p.green, t))
+            .child(this.metricCard("clock", "P1", p1, p1 > 0 ? p.amber : p.green, t))
             .when(Boolean(rc.metric), (el) => el.child(this.metricCard("layers", rc.metric.name || "Delta", rc.metric.value || "-", t.accent, t)))
         )
         .when(wl.length > 0, (el) =>
@@ -1532,81 +1615,76 @@ export default class CaliperDeck extends View {
         );
     }
 
-    // Repo Readiness Instrument (hardware LEDs for AGENTS.md & .caliper/pipeline.json)
-    return v_flex()
-      .p(10)
-      .rounded(9)
-      .bg(t.surface)
-      .border_1()
-      .border_color(t.border)
+    // Sleek 1-line Repo Readiness Status Bar (zero bulky card chrome!)
+    return h_flex()
+      .px(2)
+      .py(2)
+      .items_center()
+      .justify_between()
       .gap(8)
       .child(
         h_flex()
           .items_center()
-          .justify_between()
-          .child(div().text_size(fs(11)).font_semibold().text_color(t.dim).child(s.readinessTitle))
-          .when(!this.customStages, (el) =>
-            el.child(this.miniBtn("init-pipe", s.initPipeBtn, t, (_e, cx) => this.initCustomPipelineFile(cx), "plus"))
+          .gap(10)
+          .child(
+            h_flex()
+              .items_center()
+              .gap(5)
+              .child(div().size(6).rounded(3).bg(this.hasAgentsMd ? p.green : t.dim))
+              .child(div().text_size(fs(11)).font_medium().text_color(this.hasAgentsMd ? t.foreground : t.dim).child(s.agentsReady))
+          )
+          .child(div().w(1).h(10).bg(t.border))
+          .child(
+            h_flex()
+              .items_center()
+              .gap(5)
+              .child(div().size(6).rounded(3).bg(this.customStages ? t.accent : t.dim))
+              .child(div().text_size(fs(11)).text_color(this.customStages ? t.foreground : t.muted).child(this.customStages ? s.customPipe : s.defaultPipe))
           )
       )
-      .child(
-        h_flex()
-          .gap(6)
-          .child(
-            h_flex()
-              .flex_1()
-              .px(8)
-              .py(6)
-              .gap(6)
-              .rounded(6)
-              .bg(t.background)
-              .border_1()
-              .border_color(t.border)
-              .items_center()
-              .child(div().size(7).rounded(4).bg(this.hasAgentsMd ? t.done : t.dim))
-              .child(div().text_size(fs(11.5)).font_medium().text_color(this.hasAgentsMd ? t.foreground : t.dim).child(s.agentsReady))
-          )
-          .child(
-            h_flex()
-              .flex_1()
-              .px(8)
-              .py(6)
-              .gap(6)
-              .rounded(6)
-              .bg(t.background)
-              .border_1()
-              .border_color(t.border)
-              .items_center()
-              .child(div().size(7).rounded(4).bg(this.customStages ? t.accent : t.muted))
-              .child(div().text_size(fs(11.5)).font_medium().text_color(this.customStages ? t.foreground : t.muted).child(this.customStages ? s.customPipe : s.defaultPipe))
-          )
+      .when(!this.customStages, (el) =>
+        el.child(this.ghostBtn("init-pipe", "pipeline.json", t, (_e, cx) => this.initCustomPipelineFile(cx), "plus", t.accent))
       );
   }
 
   renderQuickDispatch(t, cx) {
-    const lang = currentLang();
+    const lang = _frameLang;
     const s = I18N[lang];
+    const p = pal(t);
     const isLead = this.dispatchMode === "lead";
     return v_flex()
-      .p(10)
-      .rounded(9)
+      .rounded(10)
+      .shadow_xs()
       .bg(t.surface)
       .border_1()
-      .border_color(t.border)
-      .gap(8)
+      .border_color(this.typing ? alpha(t.accent, "90") : alpha(t.border, "CC"))
+      .overflow_hidden()
+      // Top Composer Row: borderless input + inline mode toggle
       .child(
         h_flex()
+          .px(10)
+          .py(6)
+          .gap(6)
           .items_center()
-          .justify_between()
-          .child(div().text_size(fs(11)).font_semibold().text_color(t.dim).child(s.dispatchTitle))
+          .child(
+            div()
+              .id("dispatch-input-box")
+              .flex_1()
+              .min_w(0)
+              .h(26)
+              .flex()
+              .items_center()
+              .cursor_text()
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .child(Input.new(this.dispatchInput).h_full().text_size(fs(12)).text_color(t.foreground))
+          )
           .child(
             h_flex()
+              .flex_none()
               .p(2)
-              .gap(2)
+              .gap(1)
               .rounded(6)
               .bg(t.background)
-              .border_1()
-              .border_color(t.border)
               .child(
                 div()
                   .id("dm-lead")
@@ -1614,9 +1692,9 @@ export default class CaliperDeck extends View {
                   .py(2)
                   .rounded(4)
                   .cursor_pointer()
-                  .text_size(fs(10.5))
-                  .font_medium()
-                  .when(isLead, (el) => el.bg(alpha(t.accent, "24")))
+                  .text_size(fs(10))
+                  .font_semibold()
+                  .when(isLead, (el) => el.bg(alpha(t.accent, "26")))
                   .text_color(isLead ? t.accent : t.dim)
                   .on_click((_e, cx) => { this.dispatchMode = "lead"; cx.notify(); })
                   .child(s.modeLead)
@@ -1628,60 +1706,48 @@ export default class CaliperDeck extends View {
                   .py(2)
                   .rounded(4)
                   .cursor_pointer()
-                  .text_size(fs(10.5))
-                  .font_medium()
-                  .when(!isLead, (el) => el.bg(alpha(t.working, "24")))
-                  .text_color(!isLead ? t.working : t.dim)
+                  .text_size(fs(10))
+                  .font_semibold()
+                  .when(!isLead, (el) => el.bg(alpha(p.amber, "26")))
+                  .text_color(!isLead ? p.amber : t.dim)
                   .on_click((_e, cx) => { this.dispatchMode = "direct"; cx.notify(); })
                   .child(s.modeDirect)
               )
           )
       )
-      .child(
-        div()
-          .id("dispatch-input-box")
-          .w_full()
-          .h(32)
-          .px(9)
-          .flex()
-          .items_center()
-          .rounded(7)
-          .bg(t.background)
-          .border_1()
-          .border_color(this.typing ? t.accent : t.border)
-          .cursor_text()
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .child(Input.new(this.dispatchInput).h_full().text_size(fs(12)).text_color(t.foreground))
-      )
+      // Bottom Ghost Role Strip (borderless inside unified composer!)
       .child(
         h_flex()
           .w_full()
-          .gap(5)
-          .children(LAUNCH_ROLES.map((r) =>
-            h_flex()
+          .px(6)
+          .py(4)
+          .gap(2)
+          .bg(alpha(t.background, "55"))
+          .border_t(1)
+          .border_color(alpha(t.border, "70"))
+          .children(LAUNCH_ROLES.map((r) => {
+            const rc = roleColor(r.id, t);
+            return h_flex()
               .id(`launch-${r.id}`)
               .flex_1()
-              .py(5)
-              .px(5)
-              .gap(4)
+              .py(4)
+              .px(4)
+              .gap(5)
               .rounded(6)
               .cursor_pointer()
               .items_center()
               .justify_center()
-              .bg(t.raised)
-              .border_1()
-              .border_color(t.border)
-              .hover((el) => el.bg(t.hover).border_color(roleColor(r.id, t)))
+              .hover((el) => el.bg(alpha(rc, "1A")))
               .on_click((_e, cx) => this.quickSpawn(r, cx))
               .on_mouse_down("right", (_e, cx) => this.openTemplatePreview(r.tpl, cx))
-              .child(renderProgramIcon(null, r.tpl, 13, roleColor(r.id, t)))
-              .child(div().text_size(fs(11.5)).font_medium().text_color(t.foreground).child(lang === "zh" ? r.zh : r.en))
-          ))
+              .child(div().size(5).rounded(3).bg(rc))
+              .child(div().text_size(fs(11)).font_medium().text_color(t.muted).hover((el) => el.text_color(t.foreground)).child(lang === "zh" ? r.zh : r.en));
+          }))
       );
   }
 
   renderCockpit(t, cx, ws) {
-    const s = I18N[currentLang()];
+    const s = I18N[_frameLang];
     const { lead, workers, spacePanes } = ws;
     const STAGE_ORDER = { search: 0, arch: 1, impl: 2, review: 3, worker: 4 };
     const orderedWorkers = [...workers].sort((a, b) => (STAGE_ORDER[inferRole(a, this.customStages)] ?? 9) - (STAGE_ORDER[inferRole(b, this.customStages)] ?? 9));
@@ -1717,52 +1783,53 @@ export default class CaliperDeck extends View {
       .child(this.renderContractOrReadiness(t, cx))
       // 2. Interactive Quick Dispatch Launcher
       .child(this.renderQuickDispatch(t, cx))
-      // 3. Live Worker Flow Tree (Coordinator -> connected vertical signal trunk -> workers)
+      // 3. GPU Vector Bezier Live Worker Topology
       .child(
         v_flex()
-          .gap(7)
+          .gap(8)
           .child(
             h_flex()
+              .px(2)
               .items_center()
               .justify_between()
-              .child(div().text_size(fs(11)).font_semibold().text_color(t.dim).child(s.workersTitle(orderedWorkers.length)))
+              .child(div().text_size(fs(10.5)).font_semibold().text_color(t.dim).child(s.workersTitle(orderedWorkers.length)))
               .when(orderedWorkers.length > 0, (el) =>
                 el.child(
                   h_flex()
-                    .gap(4)
-                    .child(this.miniBtn("tile-grid", s.tileGrid, t, () => this.tileAllWorkers(), "layers"))
-                    .when(hasDockedWorkers, (r) => r.child(this.miniBtn("park-grid", s.parkAll, t, () => this.parkAllWorkers(), "pin-off")))
+                    .gap(2)
+                    .child(this.ghostBtn("tile-grid", s.tileGrid, t, () => this.tileAllWorkers(), "layers"))
+                    .when(hasDockedWorkers, (r) => r.child(this.ghostBtn("park-grid", s.parkAll, t, () => this.parkAllWorkers(), "pin-off")))
                 )
               )
           )
           .when(orderedWorkers.length === 0, (el) =>
             el.child(
               h_flex()
-                .px(10)
-                .py(8)
-                .gap(7)
-                .rounded(8)
-                .bg(t.surface)
+                .px(12)
+                .py(10)
+                .gap(8)
+                .rounded(10)
+                .bg(alpha(t.surface, "80"))
                 .border_1()
-                .border_color(t.border)
+                .border_color(alpha(t.border, "70"))
                 .items_center()
                 .child(div().size(6).rounded(3).bg(t.dim))
                 .child(div().text_size(fs(11.5)).text_color(t.dim).child(s.idleWorkers))
             )
           )
           .when(orderedWorkers.length > 0, (el) => {
-            const BUS_X = 11;
-            const NODE_Y = 22;
+            const p = pal(t);
+            const lang = _frameLang;
             const workerMeta = orderedWorkers.map((w) => {
               const role = inferRole(w, this.customStages);
-              const badgeText = inferRoleBadge(w);
+              const chipText = formatWorkerStageChip(w, role, lang);
               const col = roleColor(role, t);
               const isWorking = w.status === "working";
               const stuckIdle = w.status === "idle" && (w.turn === 0 || w.turn === undefined) && w.since && (now - w.since > 20000);
               const isBlocked = stuckIdle || w.status === "blocked" || w.status === "error";
               const isDone = !isWorking && !isBlocked;
-              const branchCol = isBlocked ? t.blocked : isWorking ? col : t.done;
-              return { w, role, badgeText, col, isWorking, stuckIdle, isBlocked, isDone, branchCol };
+              const branchCol = isBlocked ? p.red : isWorking ? col : p.green;
+              return { w, role, chipText, col, isWorking, stuckIdle, isBlocked, isDone, branchCol };
             });
             let lastLiveIdx = -1;
             let lastDoneIdx = -1;
@@ -1773,225 +1840,236 @@ export default class CaliperDeck extends View {
             const workingCount = workerMeta.filter((m) => m.isWorking).length;
             const hasBlockedAny = workerMeta.some((m) => m.isBlocked);
             const firstLive = workerMeta.find((m) => m.isWorking);
-            const activeBusCol = hasBlockedAny && workingCount === 0 ? t.blocked : (firstLive ? firstLive.col : t.accent);
+            const activeBusCol = hasBlockedAny && workingCount === 0 ? p.red : (firstLive ? firstLive.col : p.green);
             const anyLive = lastLiveIdx >= 0;
-            const rootTrunkCol = anyLive ? alpha(activeBusCol, "90") : lastDoneIdx >= 0 ? alpha(t.done, "55") : t.border;
+            const rootColor = anyLive ? activeBusCol : p.green;
 
             return el.child(
               v_flex()
-                // Coordinator Root Header (shares exact w(24) bus column + BUS_X=11 with all worker rows)
+                // Coordinator Root Pill (elevated surface with subtle gradient sheen & centered stem at x=12)
                 .child(
                   h_flex()
                     .items_stretch()
                     .child(
                       div()
-                        .w(24)
+                        .w(28)
                         .flex_none()
                         .relative()
+                        // Vertical stem exiting bottom of coordinator orb (x=12)
                         .child(
                           div()
                             .absolute()
-                            .left(3)
-                            .top(1)
-                            .size(18)
-                            .rounded(9)
-                            .bg(alpha(anyLive ? activeBusCol : t.accent, "22"))
+                            .left(0)
+                            .right(0)
+                            .top(24)
+                            .bottom(0)
+                            .child(pathLayer(PATH_TRUNK_FULL, alpha(rootColor, anyLive ? "99" : "55")))
+                        )
+                        // Glowing coordinator orb centered at (x=12, y=15)
+                        .child(
+                          div()
+                            .absolute()
+                            .left(2)
+                            .top(5)
+                            .size(20)
+                            .rounded(10)
+                            .bg(alpha(rootColor, "20"))
                             .border_1()
-                            .border_color(anyLive ? activeBusCol : t.accent)
+                            .border_color(alpha(rootColor, "90"))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(renderProgramIcon(lead?.program, lead?.app || "antigravity", 10, anyLive ? activeBusCol : t.accent))
-                        )
-                        .child(
-                          div()
-                            .absolute()
-                            .left(BUS_X)
-                            .top(19)
-                            .bottom(0)
-                            .w(2)
-                            .overflow_hidden()
-                            .bg(rootTrunkCol)
-                            .when(anyLive && effectsOn, (tr) =>
-                              tr.child(div().id("root-sig").absolute().left(0).w(2).h(8).bg(activeBusCol).loop("top", { from: -8, to: 18, period: 800 }))
-                            )
+                            .child(renderProgramIcon(lead?.program, lead?.app || "antigravity", 11, rootColor))
                         )
                     )
                     .child(
                       h_flex()
+                        .relative()
+                        .overflow_hidden()
                         .flex_1()
                         .min_w(0)
-                        .pt(2)
-                        .pb(8)
+                        .mb(6)
+                        .px(10)
+                        .py(6)
+                        .rounded(9)
+                        .bg(t.surface)
+                        .border_1()
+                        .border_color(anyLive ? alpha(rootColor, "38") : alpha(t.border, "90"))
                         .items_center()
                         .justify_between()
                         .gap(6)
+                        .when(anyLive, (el) => el.child(gradientLayer(90, alpha(rootColor, "18"), alpha(t.surface, "00"))))
                         .child(
                           h_flex()
                             .min_w(0)
                             .items_center()
                             .gap(6)
-                            .child(div().truncate().text_size(fs(11.5)).font_semibold().text_color(t.foreground).child(`${s.coordinatorRoot} · ${lead?.program?.name || lead?.app || "Lead"}`))
-                            .when(workingCount > 1, (r) => r.child(this.badge(s.parallelCount(workingCount), activeBusCol)))
+                            .child(div().truncate().text_size(fs(11.5)).font_semibold().text_color(t.foreground).child(lead?.program?.name || lead?.app || s.coordinatorRoot))
+                            .when(workingCount > 1, (r) => r.child(this.badge(s.parallelCount(workingCount), rootColor)))
                         )
                         .child(div().flex_none().text_size(fs(10.5)).text_color(t.dim).child(lead?.address || ""))
                     )
                 )
-                // Connected Worker Branches (seamless continuous bus + circuit junction nodes)
+                // Connected Worker Cards via Smooth GPU Cubic Bezier Curves!
                 .children(workerMeta.map((m, idx) => {
-                  const { w, badgeText, col, isWorking, stuckIdle, isBlocked, branchCol } = m;
+                  const { w, chipText, col, isWorking, stuckIdle, isBlocked, branchCol } = m;
                   const isLast = idx === workerMeta.length - 1;
                   const wl = parseWhitelist(w);
                   const brief = w.labels?.["caliper.brief"];
                   const elapsed = w.since ? elapsedLabel(now - w.since) : "";
 
-                  // Continuity invariant: row[i].outLive === row[i+1].inLive (zero seam between cards!)
-                  const trunkInLive = idx <= lastLiveIdx;
-                  const trunkOutLive = !isLast && idx < lastLiveIdx;
-                  const trunkInDone = !trunkInLive && idx <= lastDoneIdx;
-                  const trunkOutDone = !isLast && !trunkOutLive && idx < lastDoneIdx;
-                  const inCol = trunkInLive ? alpha(activeBusCol, "90") : trunkInDone ? alpha(t.done, "55") : t.border;
-                  const outCol = trunkOutLive ? alpha(activeBusCol, "90") : trunkOutDone ? alpha(t.done, "55") : t.border;
-                  const elbowCol = isWorking || isBlocked ? alpha(branchCol, "95") : alpha(t.done, "55");
-                  const statusLabel = isBlocked ? s.stBlocked : isWorking ? s.stRunning : s.stDone;
+                  const trunkContLive = !isLast && idx < lastLiveIdx;
+                  const trunkContDone = !isLast && !trunkContLive && idx < lastDoneIdx;
+                  const contCol = trunkContLive ? alpha(activeBusCol, "99") : trunkContDone ? alpha(p.green, "55") : alpha(t.border, "80");
+                  const curveCol = isWorking || isBlocked ? alpha(branchCol, "CC") : alpha(p.green, "70");
 
                   return h_flex()
                     .id(`wtree-${w.address}`)
                     .items_stretch()
-                    // Precision Signal Bus Gutter (w=24, centerline x=11..13, junction at y=NODE_Y)
+                    // GPU Vector Bezier Flow Gutter (w=28, trunk at x=12, silky curve into card vertical center!)
                     .child(
                       div()
-                        .w(24)
+                        .w(28)
                         .flex_none()
                         .relative()
-                        // Top vertical bus segment (y=0..NODE_Y)
-                        .child(
-                          div()
-                            .absolute()
-                            .left(BUS_X)
-                            .top(0)
-                            .w(2)
-                            .h(NODE_Y)
-                            .overflow_hidden()
-                            .bg(inCol)
-                            .when(trunkInLive && effectsOn, (tr) =>
-                              tr.child(div().id(`tin-${w.address}`).absolute().left(0).w(2).h(10).bg(activeBusCol).loop("top", { from: -10, to: NODE_Y, period: 780 }))
-                            )
-                        )
-                        // Bottom vertical bus continuation (y=NODE_Y..bottom) for non-last children
-                        .when(!isLast, (tr) =>
-                          tr.child(
+                        // Continuous vertical spine to next sibling
+                        .when(!isLast, (g) =>
+                          g.child(
                             div()
                               .absolute()
-                              .left(BUS_X)
-                              .top(NODE_Y)
-                              .bottom(0)
-                              .w(2)
-                              .overflow_hidden()
-                              .bg(outCol)
-                              .when(trunkOutLive && effectsOn, (f) =>
-                                f.child(div().id(`tout-${w.address}`).absolute().left(0).w(2).h(16).bg(activeBusCol).loop("top", { from: -16, to: 84, period: 820 }))
-                              )
+                              .inset_0()
+                              .child(pathLayer(PATH_CURVE_CONT, contCol))
                           )
                         )
-                        // Horizontal branch wire (x=BUS_X+1 .. 24, touches card left accent bar)
-                        .child(
-                          div()
-                            .absolute()
-                            .left(BUS_X + 1)
-                            .top(NODE_Y - 1)
-                            .w(24 - (BUS_X + 1))
-                            .h(2)
-                            .overflow_hidden()
-                            .bg(elbowCol)
-                            .when(isWorking && effectsOn, (eb) =>
-                              eb.child(div().id(`eb-${w.address}`).absolute().top(0).w(6).h(2).bg(branchCol).loop("left", { from: -6, to: 13, period: 650 }))
-                            )
+                        // Soft outer neon glow behind active cubic Bezier curve
+                        .when(isWorking || isBlocked, (g) =>
+                          g.child(
+                            div()
+                              .absolute()
+                              .left(0)
+                              .right(0)
+                              .top(0)
+                              .bottom(isLast ? 0 : 7)
+                              .child(pathLayer(PATH_CURVE_GLOW, alpha(branchCol, "24")))
+                          )
                         )
-                        // Circuit junction node dot centered right over the T/L intersection
+                        // Crisp cubic Bezier branch curve sweeping smoothly into exact card vertical center
                         .child(
                           div()
-                            .id(`ndot-${w.address}`)
                             .absolute()
-                            .left(BUS_X - 3)
-                            .top(NODE_Y - 4)
-                            .size(8)
-                            .rounded(4)
-                            .bg(branchCol)
-                            .border_1()
-                            .border_color(t.background)
-                            .when(isWorking && effectsOn, (d) => d.loop("opacity", { from: 0.45, to: 1, period: 900 }))
+                            .left(0)
+                            .right(0)
+                            .top(0)
+                            .bottom(isLast ? 0 : 7)
+                            .child(pathLayer(PATH_CURVE_CORE, curveCol))
+                        )
+                        // Animated energy spark gliding down the active spine
+                        .when(!isLast && trunkContLive && effectsOn, (g) =>
+                          g.child(
+                            div()
+                              .id(`sp-${w.address}`)
+                              .absolute()
+                              .left(11)
+                              .w(2)
+                              .h(14)
+                              .rounded(1)
+                              .bg(activeBusCol)
+                              .loop("top", { from: -10, to: 82, period: 1100 })
+                          )
                         )
                     )
-                    // Worker Card (items_stretch so the 3px left status bar renders full height!)
+                    // Refined Border-Light Linear-Style Worker Card (click header to peek; ghost action footer!)
                     .child(
                       v_flex()
                         .flex_1()
                         .min_w(0)
                         .pb(isLast ? 0 : 7)
                         .child(
-                          h_flex()
+                          v_flex()
                             .id(`wk-${w.address}`)
-                            .items_stretch()
+                            .relative()
+                            .rounded(10)
+                            .shadow_xs()
                             .overflow_hidden()
-                            .rounded(8)
-                            .bg(isWorking ? alpha(branchCol, "12") : isBlocked ? alpha(t.blocked, "12") : t.surface)
+                            .bg(t.surface)
                             .border_1()
-                            .border_color(isBlocked ? t.blocked : isWorking ? alpha(branchCol, "85") : t.border)
+                            .border_color(isBlocked ? alpha(p.red, "80") : isWorking ? alpha(branchCol, "55") : alpha(t.border, "95"))
+                            .hover((el) => el.border_color(isWorking || isBlocked ? alpha(branchCol, "A0") : t.muted))
+                            .when(isWorking || isBlocked, (el) => el.child(gradientLayer(125, alpha(isBlocked ? p.red : branchCol, "1C"), alpha(t.surface, "00"))))
+                            // Subtle vertical port capsule centered on left edge where Bezier curve docks
                             .child(
                               div()
-                                .w(3)
-                                .flex_none()
+                                .id(`port-${w.address}`)
+                                .absolute()
+                                .left(0)
+                                .top("32%")
+                                .h("36%")
+                                .w(2.5)
+                                .rounded(2)
                                 .bg(branchCol)
-                                .when(isWorking && effectsOn, (b) => b.loop("opacity", { from: 0.4, to: 1, period: 1000 }))
+                                .when(isWorking && effectsOn, (b) => b.loop("opacity", { from: 0.45, to: 1, period: 1000 }))
                             )
+                            // Row 1: Clickable Identity Header (model icon + name + stage chip + live status)
                             .child(
-                              v_flex()
-                                .flex_1()
-                                .min_w(0)
-                                .px(10)
-                                .py(8)
+                              h_flex()
+                                .id(`wkh-${w.address}`)
+                                .px(11)
+                                .pt(9)
+                                .pb(6)
                                 .gap(6)
+                                .items_center()
+                                .justify_between()
+                                .cursor_pointer()
+                                .on_click(() => run("terminal.peek", { terminal: w.address }))
                                 .child(
                                   h_flex()
+                                    .min_w(0)
                                     .items_center()
-                                    .justify_between()
-                                    .gap(6)
-                                    .child(
-                                      h_flex()
-                                        .min_w(0)
-                                        .items_center()
-                                        .gap(6)
-                                        .child(renderProgramIcon(w.program, w.template || w.app, 14, col))
-                                        .child(div().min_w(0).truncate().text_size(fs(12)).font_semibold().text_color(t.foreground).child(w.name || w.address))
-                                        .child(this.badge(badgeText, col))
-                                    )
-                                    .child(
-                                      h_flex()
-                                        .flex_none()
-                                        .items_center()
-                                        .gap(5)
-                                        .child(
-                                          h_flex()
-                                            .items_center()
-                                            .gap(4)
-                                            .child(div().size(5).rounded(3).bg(branchCol))
-                                            .child(div().text_size(fs(10.5)).font_medium().text_color(branchCol).child(statusLabel))
-                                        )
-                                        .when(Boolean(elapsed), (r) => r.child(div().text_size(fs(10.5)).text_color(t.dim).child(elapsed)))
-                                    )
+                                    .gap(7)
+                                    .child(renderProgramIcon(w.program, w.template || w.app, 15, col))
+                                    .child(div().min_w(0).truncate().text_size(fs(12)).font_semibold().text_color(t.foreground).child(w.name || w.address))
+                                    .child(this.badge(chipText, col))
                                 )
-                                .when(stuckIdle, (row) => row.child(div().text_size(fs(11)).font_medium().text_color(t.blocked).child(s.stuckWarn)))
-                                .when(wl.length > 0, (row) => row.child(div().truncate().text_size(fs(11)).text_color(t.muted).child(`${s.whitelist}: ${wl.slice(0, 3).join(", ")}`)))
                                 .child(
                                   h_flex()
-                                    .gap(4)
-                                    .child(this.miniBtn(`pk-${w.address}`, s.peek, t, () => run("terminal.peek", { terminal: w.address }), "search"))
-                                    .child(this.miniBtn(`sp-${w.address}`, s.split, t, () => run("terminal.keep", { terminal: w.address, place: "right" }), "pin"))
-                                    .when(Boolean(brief), (r) => r.child(this.miniBtn(`br-${w.address}`, s.brief, t, () => this.openBriefPreview(brief), "file-text")))
-                                    .when(isWorking, (r) => r.child(this.miniBtn(`st-${w.address}`, s.stop, t, () => hc(["interrupt", w.address]), "x")))
-                                    .when(stuckIdle, (r) => r.child(this.miniBtn(`nd-${w.address}`, s.nudge, t, () => hc(["keys", w.address, "enter"]))))
-                                    .when(this.isCleanableWorker(w), (r) => r.child(this.miniBtn(`cl-${w.address}`, s.clean, t, (_e, cx) => this.cleanWorker(w.address, cx), "check")))
+                                    .flex_none()
+                                    .items_center()
+                                    .gap(5)
+                                    .when(isWorking && effectsOn, (r) => r.child(svg(CHROME_ICON("spinner")).size(11).flex_none().text_color(branchCol).spin(900)))
+                                    .when(isBlocked, (r) => r.child(div().size(6).rounded(3).bg(p.red).loop("opacity", { from: 0.25, to: 1, period: 600 })))
+                                    .when(!isWorking && !isBlocked, (r) => r.child(uiIcon("check", 11, p.green)))
+                                    .child(div().text_size(fs(10.5)).font_medium().text_color(isWorking || isBlocked ? branchCol : t.dim).child(elapsed || (isBlocked ? s.stBlocked : isWorking ? s.stRunning : s.stDone)))
+                                )
+                            )
+                            .when(stuckIdle, (row) =>
+                              row.child(div().px(11).pb(4).text_size(fs(10.5)).font_medium().text_color(p.red).child(s.stuckWarn))
+                            )
+                            .when(wl.length > 0, (row) =>
+                              row.child(div().px(11).pb(5).truncate().text_size(fs(10.5)).text_color(t.dim).child(`${s.whitelist}: ${wl.slice(0, 3).join(", ")}`))
+                            )
+                            // Row 2: Borderless Ghost Action Strip (zero clunky boxed button soup!)
+                            .child(
+                              h_flex()
+                                .px(6)
+                                .py(4)
+                                .bg(alpha(t.background, "45"))
+                                .border_t(1)
+                                .border_color(alpha(t.border, "55"))
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                  h_flex()
+                                    .gap(2)
+                                    .child(this.ghostBtn(`pk-${w.address}`, s.peek, t, () => run("terminal.peek", { terminal: w.address }), "search"))
+                                    .child(this.ghostBtn(`sp-${w.address}`, s.split, t, () => run("terminal.keep", { terminal: w.address, place: "right" }), "pin"))
+                                    .when(Boolean(brief), (r) => r.child(this.ghostBtn(`br-${w.address}`, s.brief, t, () => this.openBriefPreview(brief), "file-text")))
+                                )
+                                .child(
+                                  h_flex()
+                                    .gap(2)
+                                    .when(stuckIdle, (r) => r.child(this.ghostBtn(`nd-${w.address}`, s.nudge, t, () => hc(["keys", w.address, "enter"]), null, p.amber)))
+                                    .when(isWorking, (r) => r.child(this.ghostBtn(`st-${w.address}`, s.stop, t, () => hc(["interrupt", w.address]), "x", p.red)))
+                                    .when(this.isCleanableWorker(w), (r) => r.child(this.ghostBtn(`cl-${w.address}`, s.clean, t, (_e, cx) => this.cleanWorker(w.address, cx), "check", p.green)))
                                 )
                             )
                         )
@@ -2000,105 +2078,127 @@ export default class CaliperDeck extends View {
             );
           })
       )
-      // 4. Hardware LED Gate Matrix
+      // 4. Hardware LED Gate Matrix (collapses to sleek 1-line row when 0 gates!)
       .child(
-        v_flex()
-          .p(10)
-          .rounded(9)
-          .bg(t.surface)
-          .border_1()
-          .border_color(t.border)
-          .gap(8)
-          .child(
-            h_flex()
+        this.gates.length === 0
+          ? h_flex()
+              .px(10)
+              .py(7)
+              .rounded(9)
+              .bg(alpha(t.surface, "65"))
+              .border_1()
+              .border_color(alpha(t.border, "65"))
               .items_center()
               .justify_between()
+              .gap(8)
               .child(
                 h_flex()
+                  .min_w(0)
                   .items_center()
                   .gap(6)
-                  .child(uiIcon("circle-check", 13, failed > 0 ? t.blocked : passed > 0 ? t.done : t.dim))
-                  .child(div().text_size(fs(11)).font_semibold().text_color(t.dim).child(s.gatesTitle))
+                  .child(uiIcon("circle-check", 12, t.dim))
+                  .child(div().truncate().text_size(fs(11)).text_color(t.dim).child(s.noGates))
               )
-              .child(div().text_size(fs(12)).font_semibold().text_color(failed > 0 ? t.blocked : passed > 0 ? t.done : t.dim).child(`${pct}%`))
-          )
-          .child(this.healthBar(passed, failed, this.gates.length, t))
-          .when(this.gates.length === 0, (el) => el.child(div().text_size(fs(11.5)).text_color(t.dim).child(s.noGates)))
-          .children(this.gates.map((g) => {
-            const r = this.gateResults[g.id];
-            const ledCol = !r ? t.dim : r.running ? t.working : r.code === 0 ? t.done : t.blocked;
-            const statusText = !r ? s.unverified : r.running ? s.running : r.code === 0 ? "EXIT 0" : `EXIT ${r.code}`;
-            const expanded = this.expandedGate === g.id;
-            return v_flex()
-              .id(`gl-${g.id}`)
-              .gap(5)
+          : v_flex()
+              .p(10)
+              .rounded(10)
+              .bg(t.surface)
+              .border_1()
+              .border_color(alpha(t.border, "90"))
+              .gap(8)
               .child(
                 h_flex()
                   .items_center()
                   .justify_between()
-                  .gap(6)
-                  .child(
-                    h_flex()
-                      .id(`gt-${g.id}`)
-                      .flex_1()
-                      .min_w(0)
-                      .cursor_pointer()
-                      .items_center()
-                      .gap(7)
-                      .on_click((_e, cx) => { this.expandedGate = expanded ? null : g.id; cx.notify(); })
-                      .child(
-                        div()
-                          .size(7)
-                          .rounded(4)
-                          .flex_none()
-                          .bg(!r ? t.raised : ledCol)
-                          .border_1()
-                          .border_color(ledCol)
-                          .when(Boolean(r?.running) && effectsOn, (d) => d.loop("opacity", { from: 0.25, to: 1, period: 600 }))
-                      )
-                      .child(div().truncate().text_size(fs(12)).text_color(t.foreground).child(g.label))
-                  )
                   .child(
                     h_flex()
                       .items_center()
-                      .gap(5)
-                      .child(this.badge(statusText, ledCol))
-                      .child(this.miniBtn(`rg-${g.id}`, s.run, t, (_e, cx) => this.runGate(g, cx)))
+                      .gap(6)
+                      .child(uiIcon("circle-check", 13, failed > 0 ? pal(t).red : passed > 0 ? pal(t).green : t.dim))
+                      .child(div().text_size(fs(10.5)).font_semibold().text_color(t.dim).child(s.gatesTitle))
                   )
+                  .child(div().text_size(fs(11.5)).font_semibold().text_color(failed > 0 ? pal(t).red : passed > 0 ? pal(t).green : t.dim).child(`${pct}%`))
               )
-              .when(expanded && Boolean(r?.output), (el) =>
-                el.child(div().p(8).rounded(6).bg(t.background).border_1().border_color(t.border).text_size(fs(11)).text_color(t.foreground).child(r.output))
-              );
-          }))
+              .child(this.healthBar(passed, failed, this.gates.length, t))
+              .children(this.gates.map((g) => {
+                const p = pal(t);
+                const r = this.gateResults[g.id];
+                const ledCol = !r ? t.dim : r.running ? p.amber : r.code === 0 ? p.green : p.red;
+                const statusText = !r ? s.unverified : r.running ? s.running : r.code === 0 ? "EXIT 0" : `EXIT ${r.code}`;
+                const expanded = this.expandedGate === g.id;
+                return v_flex()
+                  .id(`gl-${g.id}`)
+                  .gap(5)
+                  .child(
+                    h_flex()
+                      .items_center()
+                      .justify_between()
+                      .gap(6)
+                      .child(
+                        h_flex()
+                          .id(`gt-${g.id}`)
+                          .flex_1()
+                          .min_w(0)
+                          .cursor_pointer()
+                          .items_center()
+                          .gap(7)
+                          .on_click((_e, cx) => { this.expandedGate = expanded ? null : g.id; cx.notify(); })
+                          .child(
+                            div()
+                              .size(6)
+                              .rounded(3)
+                              .flex_none()
+                              .bg(!r ? t.raised : ledCol)
+                              .border_1()
+                              .border_color(ledCol)
+                              .when(Boolean(r?.running) && effectsOn, (d) => d.loop("opacity", { from: 0.25, to: 1, period: 600 }))
+                          )
+                          .child(div().truncate().text_size(fs(11.5)).text_color(t.foreground).child(g.label))
+                      )
+                      .child(
+                        h_flex()
+                          .items_center()
+                          .gap(4)
+                          .child(this.badge(statusText, ledCol))
+                          .child(this.ghostBtn(`rg-${g.id}`, s.run, t, (_e, cx) => this.runGate(g, cx)))
+                      )
+                  )
+                  .when(expanded && Boolean(r?.output), (el) =>
+                    el.child(div().p(8).rounded(6).bg(t.background).border_1().border_color(t.border).text_size(fs(11)).text_color(t.foreground).child(r.output))
+                  );
+              }))
       )
-      // 5. Collapsible Smart Risk Strip (compact 1-row summary by default, expands on click!)
+      // 5. Collapsible Smart Risk Strip (true emerald when clean, amber/red when hit)
       .child(
         v_flex()
           .gap(6)
-          .when(riskFiles.length === 0, (el) =>
-            el.child(
+          .when(riskFiles.length === 0, (el) => {
+            const gCol = pal(t).green;
+            return el.child(
               h_flex()
                 .px(10)
                 .py(7)
                 .gap(7)
-                .rounded(8)
-                .bg(alpha(t.done, "12"))
+                .rounded(9)
+                .bg(alpha(gCol, "10"))
                 .border_1()
-                .border_color(alpha(t.done, "40"))
+                .border_color(alpha(gCol, "35"))
                 .items_center()
-                .child(uiIcon("check", 12, t.done))
-                .child(div().text_size(fs(11.5)).text_color(t.done).child(s.riskClean))
-            )
-          )
-          .when(riskFiles.length > 0, (el) =>
-            el.child(
+                .child(uiIcon("check", 12, gCol))
+                .child(div().text_size(fs(11)).text_color(gCol).child(s.riskClean))
+            );
+          })
+          .when(riskFiles.length > 0, (el) => {
+            const p = pal(t);
+            const rCol = highRiskCount > 0 ? p.red : p.amber;
+            return el.child(
               v_flex()
                 .px(10)
-                .py(8)
+                .py(7)
                 .rounded(9)
-                .bg(t.surface)
+                .bg(alpha(rCol, "10"))
                 .border_1()
-                .border_color(highRiskCount > 0 ? alpha(t.blocked, "65") : alpha(t.working, "65"))
+                .border_color(alpha(rCol, "45"))
                 .gap(7)
                 .child(
                   h_flex()
@@ -2114,12 +2214,12 @@ export default class CaliperDeck extends View {
                         .items_center()
                         .gap(6)
                         .on_click((_e, cx) => { this.riskExpanded = !this.riskExpanded; cx.notify(); })
-                        .child(div().size(7).rounded(4).flex_none().bg(highRiskCount > 0 ? t.blocked : t.working))
+                        .child(div().size(6).rounded(3).flex_none().bg(rCol))
                         .child(div().truncate().text_size(fs(11.5)).font_medium().text_color(t.foreground).child(s.riskSummary(highRiskCount, outScopeCount, untracked.length)))
                         .child(uiIcon(this.riskExpanded ? "chevron-down" : "chevron-right", 12, t.dim))
                     )
                     .when(untracked.length > 0, (b) =>
-                      b.child(this.miniBtn("add-n", "git add -N", t, (_e, cx) => this.stageIntentNewFiles(cx)))
+                      b.child(this.ghostBtn("add-n", "git add -N", t, (_e, cx) => this.stageIntentNewFiles(cx), null, rCol))
                     )
                 )
                 .when(this.riskExpanded, (b) =>
@@ -2127,33 +2227,33 @@ export default class CaliperDeck extends View {
                     v_flex()
                       .pt(4)
                       .border_t(1)
-                      .border_color(t.border)
+                      .border_color(alpha(t.border, "70"))
                       .children(riskFiles.slice(0, 12).map((f, idx) =>
                         h_flex()
                           .id(`rf-${idx}`)
                           .py(4)
-                          .when(idx > 0, (row) => row.border_t(1).border_color(t.border))
+                          .when(idx > 0, (row) => row.border_t(1).border_color(alpha(t.border, "50")))
                           .items_center()
                           .justify_between()
                           .gap(6)
-                          .child(div().truncate().text_size(fs(11.5)).text_color(t.foreground).child(f.path))
+                          .child(div().truncate().text_size(fs(11)).text_color(t.foreground).child(f.path))
                           .child(
                             h_flex()
                               .gap(4)
-                              .when(f.isHighRisk, (r) => r.child(this.badge(s.highRisk, t.blocked)))
-                              .when(f.outOfWhitelist, (r) => r.child(this.badge(s.outScope, t.working)))
-                              .when(f.untracked, (r) => r.child(this.badge(s.untrackedTag, t.accent)))
+                              .when(f.isHighRisk, (r) => r.child(this.badge(s.highRisk, p.red)))
+                              .when(f.outOfWhitelist, (r) => r.child(this.badge(s.outScope, p.amber)))
+                              .when(f.untracked, (r) => r.child(this.badge(s.untrackedTag, p.cyan)))
                           )
                       ))
                   )
                 )
-            )
-          )
+            );
+          })
       );
   }
 
   renderHandoff(t, cx, ws) {
-    const s = I18N[currentLang()];
+    const s = I18N[_frameLang];
     const { workers } = ws;
     const results = this.gates.map((g) => this.gateResults[g.id]).filter(Boolean);
     const passed = results.filter((r) => !r.running && r.code === 0).length;
@@ -2264,7 +2364,7 @@ export default class CaliperDeck extends View {
   }
 
   renderFooter(t, cx, ws) {
-    const s = I18N[currentLang()];
+    const s = I18N[_frameLang];
     const { workers } = ws;
     const doneCount = workers.filter((w) => this.isCleanableWorker(w)).length;
 
@@ -2294,12 +2394,8 @@ export default class CaliperDeck extends View {
   }
 
   render(cx) {
+    refreshFrameCache();
     const t = theme();
-    const { cwd, on } = activeContext();
-    const nextKey = JSON.stringify([on ?? null, cwd]);
-    if (!checking() && cwd && nextKey !== this.contextKey) {
-      this.syncRepo(cx, true);
-    }
     const ws = this.getWorkspaceTerminals();
     return v_flex()
       .size_full()

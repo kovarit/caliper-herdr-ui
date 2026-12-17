@@ -22,17 +22,18 @@ function alpha(hex, aa) {
   return hex;
 }
 
-function uiScale() {
+let _barScale = 1;
+function refreshBarScale() {
   const s = settings() || {};
   const zoom = Number(s.zoom) || 1;
   const raw = Number(s.ui_font_size);
   const logicalBase = raw > 0 ? (raw > 14.5 && zoom > 1.05 ? raw / zoom : raw) : 13;
-  return Math.max(0.92, Math.min(1.25, logicalBase / 13));
+  _barScale = Math.max(0.92, Math.min(1.25, logicalBase / 13));
 }
-const fs = (px) => Math.round(px * uiScale() * 10) / 10;
+const fs = (px) => Math.round(px * _barScale * 10) / 10;
 
 function uiIcon(name, size, color) {
-  return svg(CHROME_ICON(name)).size(Math.round(size * uiScale())).flex_none().text_color(color);
+  return svg(CHROME_ICON(name)).size(Math.round(size * _barScale)).flex_none().text_color(color);
 }
 
 function findNode(node, id) {
@@ -48,8 +49,8 @@ function findNode(node, id) {
 function stageColor(id, t) {
   if (id === "search") return t.ansi6 || t.accent;
   if (id === "arch") return t.ansi5 || t.accent;
-  if (id === "impl") return t.working;
-  if (id === "review") return t.done;
+  if (id === "impl") return t.working || t.ansi3 || t.accent;
+  if (id === "review") return t.ansi2 || t.done;
   return t.accent;
 }
 
@@ -98,6 +99,7 @@ export default class CaliperBar extends View {
   }
 
   render() {
+    refreshBarScale();
     const t = theme();
     const lang = shared("caliper.lang") === "en" ? "en" : "zh";
     const zh = lang === "zh";
@@ -130,7 +132,8 @@ export default class CaliperBar extends View {
     const segW = Math.max(48, Math.floor(this.scaleWidth / Math.max(1, stageList.length)));
     const cursorLeft = Math.round(cursorIdx * (this.scaleWidth / Math.max(1, stageList.length)));
     const cursorStage = hasCursor ? stageList[cursorIdx] : null;
-    const cursorCol = cursorStage?.state === "blocked" ? t.blocked : cursorStage?.state === "working" ? stageColor(cursorStage.id, t) : t.done;
+    const green = t.ansi2 || t.done;
+    const cursorCol = cursorStage?.state === "blocked" ? t.blocked : cursorStage?.state === "working" ? stageColor(cursorStage.id, t) : green;
 
     const gateLeds = Array.isArray(sum.gateLeds) ? sum.gateLeds : [];
 
@@ -206,7 +209,7 @@ export default class CaliperBar extends View {
                 const isWorking = st.state === "working";
                 const isBlocked = st.state === "blocked";
                 const isDone = st.state === "done";
-                const col = isBlocked ? t.blocked : isWorking ? stageColor(st.id, t) : isDone ? t.done : t.dim;
+                const col = isBlocked ? t.blocked : isWorking ? stageColor(st.id, t) : isDone ? green : t.dim;
                 const label = typeof st.title === "string" ? st.title : (st.title?.[lang] || st.id);
                 return h_flex()
                   .id(`bar-st-${st.id}`)
@@ -225,7 +228,7 @@ export default class CaliperBar extends View {
                     run("layout.show", { id: "panel" });
                   })
                   .when(isWorking && effectsOn, (el) => el.child(svg(CHROME_ICON("spinner")).size(10).flex_none().text_color(col).spin(900)))
-                  .when(isDone, (el) => el.child(uiIcon("check", 10, t.done)))
+                  .when(isDone, (el) => el.child(uiIcon("check", 10, green)))
                   .when(isBlocked, (el) => el.child(div().size(6).rounded(3).bg(t.blocked).loop("opacity", { from: 0.2, to: 1, period: 550 })))
                   .when(st.state === "idle", (el) => el.child(uiIcon(st.icon || "terminal", 11, t.dim)))
                   .child(div().min_w(0).truncate().text_size(fs(11.5)).font_medium().text_color(isWorking || isBlocked || isDone ? t.foreground : t.dim).child(label))
@@ -297,7 +300,7 @@ export default class CaliperBar extends View {
               .on_click(() => run("caliper-deck.run_gates"))
               .child(div().text_size(fs(10.5)).font_medium().text_color(t.dim).child(zh ? "门禁" : "GATES"))
               .children((gateLeds.length > 0 ? gateLeds : Array.from({ length: Math.max(1, sum.gateTotal || 3) }, () => "unver")).slice(0, 6).map((st, idx) => {
-                const col = st === "pass" ? t.done : st === "fail" ? t.blocked : st === "run" ? t.working : t.dim;
+                const col = st === "pass" ? green : st === "fail" ? t.blocked : st === "run" ? t.working : t.dim;
                 return div()
                   .id(`led-${idx}`)
                   .size(7)
